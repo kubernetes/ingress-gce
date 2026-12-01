@@ -21,7 +21,9 @@ import (
 	"strings"
 
 	v1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/ingress-gce/pkg/negannotation"
 	"k8s.io/ingress-gce/pkg/utils/namer"
 )
 
@@ -88,6 +90,12 @@ const (
 	// update of its NEG configuration: the NEGs created before keep being synced and the load
 	// balancer IPs stay programmed, while a new service gets no NEGs at all.
 	StandalonePassthroughLBNegNameKey = "networking.gke.io/standalone-passthrough-lb-neg-name"
+
+	// StandalonePassthroughLBNegZonesKey is the optional annotation used to pre-provision
+	// GCE_VM_IP NEGs in specified zones for services using the StandalonePassthroughNegLoadBalancerClass.
+	// The value is a comma-separated list of zones in the cluster's region (e.g. "us-central1-a,us-central1-b"),
+	// or "*" to pre-provision NEGs in all zones in the cluster's region.
+	StandalonePassthroughLBNegZonesKey = "networking.gke.io/standalone-passthrough-lb-neg-zones"
 )
 
 // GetLoadBalancerAnnotationType returns the type of GCP load balancer which should be assembled.
@@ -139,4 +147,57 @@ func StandaloneNEGName(service *v1.Service) (string, error) {
 		return "", fmt.Errorf("annotation %q value %q is not a valid NEG name: %s", StandalonePassthroughLBNegNameKey, name, strings.Join(errs, ", "))
 	}
 	return name, nil
+}
+
+// StandaloneNEGPreprovisioningZonesAnnotation parses the comma-separated pre-provisioning zones
+// from the StandalonePassthroughLBNegZonesKey annotation on the Service.
+// Absent, empty, or whitespace-only values return nil, nil.
+// Leading/trailing whitespace around each entry is trimmed and duplicate entries are removed.
+// Empty entries inside a comma-separated list (e.g. "us-central1-a," or "us-central1-a,,us-central1-b")
+// are rejected as malformed input.
+func StandaloneNEGPreprovisioningZonesAnnotation(service *v1.Service) ([]string, error) {
+	if service == nil {
+		return nil, nil
+	}
+	raw, ok := service.Annotations[StandalonePassthroughLBNegZonesKey]
+	if !ok {
+		return nil, nil
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, nil
+	}
+	parts := strings.Split(trimmed, ",")
+	seen := sets.New[string]()
+	zones := make([]string, 0, len(parts))
+	for _, part := range parts {
+		zone := strings.TrimSpace(part)
+		if zone == "" {
+			return nil, fmt.Errorf("annotation %q value %q is malformed: contains an empty zone entry", StandalonePassthroughLBNegZonesKey, raw)
+		}
+		if seen.Has(zone) {
+			continue
+		}
+		seen.Insert(zone)
+		zones = append(zones, zone)
+	}
+	return zones, nil
+}
+
+// GetStandaloneNEGPreprovisioningZones returns the resolved pre-provisioning zones from the
+// StandalonePassthroughLBNegZonesKey annotation on the Service, validated and expanded against
+// the cluster's regional zones from zoneGetter.
+func GetStandaloneNEGPreprovisioningZones(service *v1.Service, zoneGetter negannotation.CloudZoneGetter) ([]string, error) {
+	preprovisioningZones, err := StandaloneNEGPreprovisioningZonesAnnotation(service)
+	if err != nil || len(preprovisioningZones) == 0 {
+		return preprovisioningZones, err
+	}
+	if zoneGetter == nil {
+		return nil, fmt.Errorf("unable to verify preprovisioning zones values because zone getter is nil")
+	}
+	regionZones, err := zoneGetter.Zones()
+	if err != nil {
+		return nil, fmt.Errorf("failed to list region zones for annotation %q: %w", StandalonePassthroughLBNegZonesKey, err)
+	}
+	return negannotation.ResolvePreprovisioningZones(preprovisioningZones, regionZones)
 }

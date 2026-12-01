@@ -191,7 +191,6 @@ func GetPreprovisioningZonesAnnotation(service *v1.Service) ([]string, error) {
 // If a specific zone list is provided, it verifies that all zones exist in the GCE region.
 // Returns a list of resolved pre-provisioned zones, or an error if any specific zone is invalid.
 func ResolvePreprovisioningZones(preprovisioningZones, regionZones []string) ([]string, error) {
-
 	if len(preprovisioningZones) == 0 {
 		return nil, nil
 	}
