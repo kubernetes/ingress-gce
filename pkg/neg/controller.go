@@ -1004,6 +1004,12 @@ func (c *Controller) mergeVmIpNEGsPortInfo(service *apiv1.Service, name types.Na
 		}
 	}
 
+	if flags.F.EnableL4StandaloneNEGPreprovisioning && wantsStandaloneNEGLB {
+		if zones, err := l4annotations.StandaloneNEGPreprovisioningZonesAnnotation(service); err == nil && len(zones) > 0 {
+			negUsage.PreprovisionedNeg++
+		}
+	}
+
 	return portInfoMap.Merge(negtypes.NewPortInfoMapForVMIPNEG(name.Namespace, name.Name, c.l4Namer, onlyLocal, customNegName, networkInfo, l4LBType))
 }
 
@@ -1137,6 +1143,17 @@ func (c *Controller) syncNegStatusAnnotation(namespace, name string, portMap neg
 
 		// Merge zones with nodes and pre-provisioning zones
 		zones = sets.NewString(zones...).Insert(preprovisioningZones...).List()
+	}
+
+	if flags.F.EnableL4StandaloneNEGs && flags.F.EnableL4StandaloneNEGPreprovisioning && l4annotations.HasLoadBalancerClass(service, l4annotations.StandalonePassthroughNegLoadBalancerClass) {
+		preprovisioningZones, preprovErr := l4annotations.GetStandaloneNEGPreprovisioningZones(service, c.cloud)
+		if preprovErr != nil {
+			msg := "Ignore zone pre-provisioning annotation"
+			c.logger.Error(preprovErr, msg, "service", klog.KRef(namespace, name))
+			c.recorder.Event(service, apiv1.EventTypeWarning, "IgnoreZonePreprovisioningAnnotation", fmt.Sprintf("%s err: %v", msg, preprovErr))
+		}
+
+		zones = sets.List(sets.New(zones...).Insert(preprovisioningZones...))
 	}
 
 	negStatus := negannotation.NewNegStatus(zones, portMap.ToPortNegMap())

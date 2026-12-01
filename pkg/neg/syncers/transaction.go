@@ -32,6 +32,7 @@ import (
 	v1 "k8s.io/api/core/v1"
 	discovery "k8s.io/api/discovery/v1"
 	"k8s.io/ingress-gce/pkg/flags"
+	l4annotations "k8s.io/ingress-gce/pkg/l4/annotations"
 	"k8s.io/ingress-gce/pkg/network"
 	"k8s.io/ingress-gce/pkg/nodetopology"
 	"k8s.io/ingress-gce/pkg/utils"
@@ -587,17 +588,25 @@ func (s *transactionSyncer) listTargetZonesPerSubnet() (shared.ZonesPerSubnetMap
 		return zonesPerSubnet, nil
 	}
 
-	if !flags.F.EnableNEGPreprovisioning {
+	preprovisioningZones := s.getPreprovisioningZones()
+	if len(preprovisioningZones) == 0 {
 		return zonesPerSubnet, nil
 	}
 
-	// Read pre-provisioning zones from neg annotation of the service
-	service := getService(s.serviceLister, s.Namespace, s.Name, s.logger, s.negMetrics)
-	preprovisioningZones, preprovErr := negannotation.GetPreprovisioningZones(service, s.cloud)
-	if preprovErr != nil {
-		msg := "Ignore zone pre-provisioning annotation"
-		s.logger.Error(preprovErr, msg)
-		s.recordEvent(v1.EventTypeWarning, "IgnoreZonePreprovisioningAnnotation", fmt.Sprintf("%s err: %v", msg, preprovErr))
+	// If there are no candidate nodes yet, ListZonesPerSubnet returns an empty map.
+	// Populate the cluster subnets so pre-provisioned NEGs are still created.
+	if len(zonesPerSubnet) == 0 {
+		if s.networkInfo.IsDefault {
+			for _, subnetConfig := range s.topologyProvider.ListSubnetsInDefaultNetwork(s.logger) {
+				zonesPerSubnet[subnetConfig.Name] = sets.New[string]()
+			}
+		} else {
+			subnetName, err := utils.KeyName(s.networkInfo.SubnetworkURL)
+			if err != nil {
+				return nil, fmt.Errorf("failed to parse subnet name from SubnetworkURL %q: %w", s.networkInfo.SubnetworkURL, err)
+			}
+			zonesPerSubnet[subnetName] = sets.New[string]()
+		}
 	}
 
 	// Merge workload zones with pre-provisioning zones.
@@ -606,6 +615,42 @@ func (s *transactionSyncer) listTargetZonesPerSubnet() (shared.ZonesPerSubnetMap
 	}
 
 	return zonesPerSubnet, nil
+}
+
+// getPreprovisioningZones resolves pre-provisioning zones from the Service annotation
+// appropriate for this syncer's NEG type. On error, it logs, emits a Warning event on
+// the Service, and returns nil to fall back to node zones.
+func (s *transactionSyncer) getPreprovisioningZones() []string {
+	var preprovisioningZones []string
+	var preprovErr error
+
+	switch s.NegSyncerKey.NegType {
+	case negtypes.VmIpEndpointType:
+		if !flags.F.EnableL4StandaloneNEGs || !flags.F.EnableL4StandaloneNEGPreprovisioning {
+			return nil
+		}
+		service := getService(s.serviceLister, s.Namespace, s.Name, s.logger, s.negMetrics)
+		if service == nil || !l4annotations.HasLoadBalancerClass(service, l4annotations.StandalonePassthroughNegLoadBalancerClass) {
+			return nil
+		}
+		preprovisioningZones, preprovErr = l4annotations.GetStandaloneNEGPreprovisioningZones(service, s.cloud)
+	case negtypes.VmIpPortEndpointType:
+		if !flags.F.EnableNEGPreprovisioning {
+			return nil
+		}
+		service := getService(s.serviceLister, s.Namespace, s.Name, s.logger, s.negMetrics)
+		preprovisioningZones, preprovErr = negannotation.GetPreprovisioningZones(service, s.cloud)
+	default:
+		return nil
+	}
+
+	if preprovErr != nil {
+		msg := "Ignore zone pre-provisioning annotation"
+		s.logger.Error(preprovErr, msg)
+		s.recordEvent(v1.EventTypeWarning, "IgnoreZonePreprovisioningAnnotation", fmt.Sprintf("%s err: %v", msg, preprovErr))
+		return nil
+	}
+	return preprovisioningZones
 }
 
 type negZoneKey struct {

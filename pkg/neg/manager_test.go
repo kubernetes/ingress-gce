@@ -32,6 +32,7 @@ import (
 	"k8s.io/cloud-provider-gcp/providers/gce"
 	"k8s.io/ingress-gce/pkg/composite"
 	"k8s.io/ingress-gce/pkg/flags"
+	l4annotations "k8s.io/ingress-gce/pkg/l4/annotations"
 	"k8s.io/ingress-gce/pkg/utils"
 	"k8s.io/klog/v2"
 
@@ -2466,7 +2467,8 @@ func TestEnsureSyncersWithPreprovisioningZonesChange(t *testing.T) {
 	// Initialize manager's svcPortMap and svcPreprovisioningZonesMap to match the initial state
 	portMap := negtypes.PortInfoMap{portInfoMapKey: portInfo}
 	manager.svcPortMap[key] = portMap
-	manager.svcPreprovisioningZonesMap[key] = sets.NewString() // starts with empty pre-provisioning zones
+	// Start with empty pre-provisioning zones.
+	manager.svcPreprovisioningZonesMap[preprovisioningZonesKey{serviceKey: key, negType: negtypes.VmIpPortEndpointType}] = sets.New[string]()
 
 	// 1. Call EnsureSyncers with the same ports, and no annotation change.
 	// Expect no Sync() call on mockNegSyncer.
@@ -2533,15 +2535,16 @@ func TestUpdatePreprovisioningZones(t *testing.T) {
 	svcNamespace := "ns1"
 	svcName := "svc1"
 	key := getServiceKey(svcNamespace, svcName)
+	mapKey := preprovisioningZonesKey{serviceKey: key, negType: negtypes.VmIpPortEndpointType}
 
 	// Case 1: Service does not exist
 	// Expect return value false, map remains empty
-	changed := manager.updatePreprovisioningZones(key)
+	changed := manager.updatePreprovisioningZones(key, negtypes.VmIpPortEndpointType)
 	if changed {
 		t.Errorf("Expected changed to be false when service does not exist")
 	}
-	if _, ok := manager.svcPreprovisioningZonesMap[key]; ok {
-		t.Errorf("Expected key %v to not exist in svcPreprovisioningZonesMap", key)
+	if _, ok := manager.svcPreprovisioningZonesMap[mapKey]; ok {
+		t.Errorf("Expected key %v to not exist in svcPreprovisioningZonesMap", mapKey)
 	}
 
 	// Case 2: Service exists but has no NEG annotation
@@ -2552,12 +2555,12 @@ func TestUpdatePreprovisioningZones(t *testing.T) {
 		},
 	}
 	testContext.ServiceInformer.GetIndexer().Add(svc)
-	changed = manager.updatePreprovisioningZones(key)
+	changed = manager.updatePreprovisioningZones(key, negtypes.VmIpPortEndpointType)
 	if changed {
 		t.Errorf("Expected changed to be false when service has no NEG annotation")
 	}
-	if _, ok := manager.svcPreprovisioningZonesMap[key]; ok {
-		t.Errorf("Expected key %v to not exist in svcPreprovisioningZonesMap", key)
+	if _, ok := manager.svcPreprovisioningZonesMap[mapKey]; ok {
+		t.Errorf("Expected key %v to not exist in svcPreprovisioningZonesMap", mapKey)
 	}
 
 	// Case 3: Service exists and has NEG annotation with zones
@@ -2565,22 +2568,22 @@ func TestUpdatePreprovisioningZones(t *testing.T) {
 		negannotation.NEGAnnotationKey: "{\"exposed_ports\":{\"80\":{}},\"zones\":[\"zone1\",\"zone2\"]}",
 	}
 	testContext.ServiceInformer.GetIndexer().Update(svc)
-	changed = manager.updatePreprovisioningZones(key)
+	changed = manager.updatePreprovisioningZones(key, negtypes.VmIpPortEndpointType)
 	if !changed {
 		t.Errorf("Expected changed to be true when zones are added")
 	}
-	zones, ok := manager.svcPreprovisioningZonesMap[key]
+	zones, ok := manager.svcPreprovisioningZonesMap[mapKey]
 	if !ok {
-		t.Fatalf("Expected key %v to exist in svcPreprovisioningZonesMap", key)
+		t.Fatalf("Expected key %v to exist in svcPreprovisioningZonesMap", mapKey)
 	}
-	expectedZones := sets.NewString("zone1", "zone2")
+	expectedZones := sets.New("zone1", "zone2")
 	if !zones.Equal(expectedZones) {
 		t.Errorf("Expected zones %v, got %v", expectedZones, zones)
 	}
 
 	// Case 4: Call again with same zones
 	// Expect return value false, map remains unchanged.
-	changed = manager.updatePreprovisioningZones(key)
+	changed = manager.updatePreprovisioningZones(key, negtypes.VmIpPortEndpointType)
 	if changed {
 		t.Errorf("expected no change")
 	}
@@ -2589,15 +2592,15 @@ func TestUpdatePreprovisioningZones(t *testing.T) {
 	// Expect return value true, map is updated with the new zones.
 	svc.Annotations[negannotation.NEGAnnotationKey] = "{\"exposed_ports\":{\"80\":{}},\"zones\":[\"zone2\",\"zone3\"]}"
 	testContext.ServiceInformer.GetIndexer().Update(svc)
-	changed = manager.updatePreprovisioningZones(key)
+	changed = manager.updatePreprovisioningZones(key, negtypes.VmIpPortEndpointType)
 	if !changed {
 		t.Errorf("expected change")
 	}
-	zones, ok = manager.svcPreprovisioningZonesMap[key]
+	zones, ok = manager.svcPreprovisioningZonesMap[mapKey]
 	if !ok {
 		t.Fatalf("expected key to exist")
 	}
-	expectedZones = sets.NewString("zone2", "zone3")
+	expectedZones = sets.New("zone2", "zone3")
 	if !zones.Equal(expectedZones) {
 		t.Errorf("expected zones %v, got %v", expectedZones, zones)
 	}
@@ -2606,11 +2609,11 @@ func TestUpdatePreprovisioningZones(t *testing.T) {
 	// Expect return value true, key is deleted from map.
 	svc.Annotations[negannotation.NEGAnnotationKey] = "{\"exposed_ports\":{\"80\":{}},\"zones\":[]}"
 	testContext.ServiceInformer.GetIndexer().Update(svc)
-	changed = manager.updatePreprovisioningZones(key)
+	changed = manager.updatePreprovisioningZones(key, negtypes.VmIpPortEndpointType)
 	if !changed {
 		t.Errorf("expected change")
 	}
-	if _, ok = manager.svcPreprovisioningZonesMap[key]; ok {
+	if _, ok = manager.svcPreprovisioningZonesMap[mapKey]; ok {
 		t.Errorf("expected key to be deleted")
 	}
 
@@ -2618,7 +2621,7 @@ func TestUpdatePreprovisioningZones(t *testing.T) {
 	// Expect return value true.
 	svc.Annotations[negannotation.NEGAnnotationKey] = "{\"exposed_ports\":{\"80\":{}},\"zones\":[\"zone1\"]}"
 	testContext.ServiceInformer.GetIndexer().Update(svc)
-	changed = manager.updatePreprovisioningZones(key)
+	changed = manager.updatePreprovisioningZones(key, negtypes.VmIpPortEndpointType)
 	if !changed {
 		t.Errorf("expected change")
 	}
@@ -2627,11 +2630,11 @@ func TestUpdatePreprovisioningZones(t *testing.T) {
 	// Expect return value true, key is deleted from map.
 	svc.Annotations[negannotation.NEGAnnotationKey] = "{\"exposed_ports\":{\"80\":{}}}"
 	testContext.ServiceInformer.GetIndexer().Update(svc)
-	changed = manager.updatePreprovisioningZones(key)
+	changed = manager.updatePreprovisioningZones(key, negtypes.VmIpPortEndpointType)
 	if !changed {
 		t.Errorf("expected change")
 	}
-	if _, ok = manager.svcPreprovisioningZonesMap[key]; ok {
+	if _, ok = manager.svcPreprovisioningZonesMap[mapKey]; ok {
 		t.Errorf("expected key to be deleted")
 	}
 }
@@ -3023,5 +3026,301 @@ func TestProcessNEGDeletionCandidateCustomNamedVmIpNEG(t *testing.T) {
 				t.Errorf("got svcneg CRs %v, want the CR to be deleted", crs)
 			}
 		})
+	}
+}
+
+func TestEnsureSyncersWithL4StandalonePreprovisioningZonesChange(t *testing.T) {
+	oldL4Standalone := flags.F.EnableL4StandaloneNEGs
+	oldL4Preprov := flags.F.EnableL4StandaloneNEGPreprovisioning
+	oldL7Preprov := flags.F.EnableNEGPreprovisioning
+	flags.F.EnableL4StandaloneNEGs = true
+	flags.F.EnableL4StandaloneNEGPreprovisioning = true
+	flags.F.EnableNEGPreprovisioning = true
+	defer func() {
+		flags.F.EnableL4StandaloneNEGs = oldL4Standalone
+		flags.F.EnableL4StandaloneNEGPreprovisioning = oldL4Preprov
+		flags.F.EnableNEGPreprovisioning = oldL7Preprov
+	}()
+
+	manager, _, testContext, err := NewTestSyncerManager(fake.NewSimpleClientset())
+	if err != nil {
+		t.Fatalf("failed to create test syncer manager: %v", err)
+	}
+
+	svcNamespace := "ns1"
+	svcName := "svc1"
+	key := getServiceKey(svcNamespace, svcName)
+	standaloneClass := l4annotations.StandalonePassthroughNegLoadBalancerClass
+
+	svc := &v1.Service{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace:   svcNamespace,
+			Name:        svcName,
+			Annotations: map[string]string{},
+		},
+		Spec: v1.ServiceSpec{
+			Type:              v1.ServiceTypeLoadBalancer,
+			LoadBalancerClass: &standaloneClass,
+		},
+	}
+	testContext.ServiceInformer.GetIndexer().Add(svc)
+
+	l4PortInfo := negtypes.PortInfo{
+		PortTuple:        negtypes.SvcPortTuple{},
+		NegName:          manager.l4Namer.L4Backend(svcNamespace, svcName),
+		EpCalculatorMode: negtypes.L4ClusterMode,
+		L4LBType:         negtypes.L4ExternalLB,
+	}
+	l4PortKey := negtypes.PortInfoMapKey{ServicePort: 0}
+	l4SyncerKey := manager.getSyncerKey(svcNamespace, svcName, l4PortKey, l4PortInfo)
+
+	l7PortInfo := negtypes.PortInfo{
+		PortTuple: negtypes.SvcPortTuple{Port: 80, TargetPort: "80"},
+		NegName:   "l7-neg",
+	}
+	l7PortKey := negtypes.PortInfoMapKey{ServicePort: 80}
+	l7SyncerKey := manager.getSyncerKey(svcNamespace, svcName, l7PortKey, l7PortInfo)
+
+	l4Syncer := &mockNegSyncer{}
+	l7Syncer := &mockNegSyncer{}
+	manager.syncerMap[l4SyncerKey] = l4Syncer
+	manager.syncerMap[l7SyncerKey] = l7Syncer
+
+	gvk := schema.GroupVersionKind{Version: "v1", Kind: "Service"}
+	ownerRef := metav1.NewControllerRef(svc, gvk)
+	blockOwnerDeletion := false
+	ownerRef.BlockOwnerDeletion = &blockOwnerDeletion
+	for _, pi := range []negtypes.PortInfo{l4PortInfo, l7PortInfo} {
+		negCR := &negv1beta1.ServiceNetworkEndpointGroup{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:            pi.NegName,
+				Namespace:       svcNamespace,
+				OwnerReferences: []metav1.OwnerReference{*ownerRef},
+				Labels: map[string]string{
+					negtypes.NegCRManagedByKey:   negtypes.NegCRControllerValue,
+					negtypes.NegCRServiceNameKey: svcName,
+					negtypes.NegCRServicePortKey: fmt.Sprint(pi.PortTuple.Port),
+				},
+				Finalizers: []string{common.NegFinalizerKey},
+			},
+		}
+		if _, err := manager.svcNegClient.NetworkingV1beta1().ServiceNetworkEndpointGroups(svcNamespace).Create(context2.Background(), negCR, metav1.CreateOptions{}); err != nil {
+			t.Fatalf("failed to create fake NEG CR %s: %v", pi.NegName, err)
+		}
+		manager.svcNegLister.Add(negCR)
+	}
+
+	portMap := negtypes.PortInfoMap{
+		l4PortKey: l4PortInfo,
+		l7PortKey: l7PortInfo,
+	}
+	manager.svcPortMap[key] = portMap
+
+	// 1. No annotation change -> neither syncer synced.
+	if _, _, err := manager.EnsureSyncers(svcNamespace, svcName, portMap); err != nil {
+		t.Fatalf("EnsureSyncers failed: %v", err)
+	}
+	if l4Syncer.syncCount != 0 || l7Syncer.syncCount != 0 {
+		t.Errorf("step 1: got sync counts (l4=%d, l7=%d), want (0, 0)", l4Syncer.syncCount, l7Syncer.syncCount)
+	}
+
+	// 2. Add L4 standalone pre-provisioning zones -> only L4 syncer is synced.
+	svc.Annotations[l4annotations.StandalonePassthroughLBNegZonesKey] = "zone1,zone2"
+	testContext.ServiceInformer.GetIndexer().Update(svc)
+	if _, _, err := manager.EnsureSyncers(svcNamespace, svcName, portMap); err != nil {
+		t.Fatalf("EnsureSyncers failed: %v", err)
+	}
+	if l4Syncer.syncCount != 1 || l7Syncer.syncCount != 0 {
+		t.Errorf("step 2: got sync counts (l4=%d, l7=%d), want (1, 0)", l4Syncer.syncCount, l7Syncer.syncCount)
+	}
+
+	// 3. Reorder/add whitespace with same zone set -> no extra sync.
+	svc.Annotations[l4annotations.StandalonePassthroughLBNegZonesKey] = " zone2 , zone1 "
+	testContext.ServiceInformer.GetIndexer().Update(svc)
+	if _, _, err := manager.EnsureSyncers(svcNamespace, svcName, portMap); err != nil {
+		t.Fatalf("EnsureSyncers failed: %v", err)
+	}
+	if l4Syncer.syncCount != 1 || l7Syncer.syncCount != 0 {
+		t.Errorf("step 3: got sync counts (l4=%d, l7=%d), want (1, 0)", l4Syncer.syncCount, l7Syncer.syncCount)
+	}
+
+	// 4. Shrink annotation -> L4 syncer is synced.
+	svc.Annotations[l4annotations.StandalonePassthroughLBNegZonesKey] = "zone1"
+	testContext.ServiceInformer.GetIndexer().Update(svc)
+	if _, _, err := manager.EnsureSyncers(svcNamespace, svcName, portMap); err != nil {
+		t.Fatalf("EnsureSyncers failed: %v", err)
+	}
+	if l4Syncer.syncCount != 2 || l7Syncer.syncCount != 0 {
+		t.Errorf("step 4: got sync counts (l4=%d, l7=%d), want (2, 0)", l4Syncer.syncCount, l7Syncer.syncCount)
+	}
+
+	// 5. Remove annotation -> L4 syncer is synced.
+	delete(svc.Annotations, l4annotations.StandalonePassthroughLBNegZonesKey)
+	testContext.ServiceInformer.GetIndexer().Update(svc)
+	if _, _, err := manager.EnsureSyncers(svcNamespace, svcName, portMap); err != nil {
+		t.Fatalf("EnsureSyncers failed: %v", err)
+	}
+	if l4Syncer.syncCount != 3 || l7Syncer.syncCount != 0 {
+		t.Errorf("step 5: got sync counts (l4=%d, l7=%d), want (3, 0)", l4Syncer.syncCount, l7Syncer.syncCount)
+	}
+
+	// 6. Add zones again, then StopSyncer -> cleans up svcPreprovisioningZonesMap.
+	svc.Annotations[l4annotations.StandalonePassthroughLBNegZonesKey] = "*"
+	testContext.ServiceInformer.GetIndexer().Update(svc)
+	if _, _, err := manager.EnsureSyncers(svcNamespace, svcName, portMap); err != nil {
+		t.Fatalf("EnsureSyncers failed: %v", err)
+	}
+	l4MapKey := preprovisioningZonesKey{serviceKey: key, negType: negtypes.VmIpEndpointType}
+	if _, ok := manager.svcPreprovisioningZonesMap[l4MapKey]; !ok {
+		t.Fatalf("expected key %v to exist in svcPreprovisioningZonesMap", l4MapKey)
+	}
+	manager.StopSyncer(svcNamespace, svcName)
+	if _, ok := manager.svcPreprovisioningZonesMap[l4MapKey]; ok {
+		t.Errorf("expected key %v to be deleted from svcPreprovisioningZonesMap on StopSyncer", l4MapKey)
+	}
+}
+
+func TestUpdateL4PreprovisioningZones(t *testing.T) {
+	manager, _, testContext, err := NewTestSyncerManager(fake.NewSimpleClientset())
+	if err != nil {
+		t.Fatalf("failed to create test syncer manager: %v", err)
+	}
+
+	svcNamespace := "ns1"
+	svcName := "svc1"
+	key := getServiceKey(svcNamespace, svcName)
+	l4MapKey := preprovisioningZonesKey{serviceKey: key, negType: negtypes.VmIpEndpointType}
+	standaloneClass := l4annotations.StandalonePassthroughNegLoadBalancerClass
+	ilbClass := l4annotations.RegionalInternalLoadBalancerClass
+
+	// Missing service -> false
+	if manager.updatePreprovisioningZones(key, negtypes.VmIpEndpointType) {
+		t.Errorf("expected false for missing service")
+	}
+
+	// Non-standalone LB service with annotation -> ignored
+	svc := &v1.Service{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: svcNamespace,
+			Name:      svcName,
+			Annotations: map[string]string{
+				l4annotations.StandalonePassthroughLBNegZonesKey: "zone1,zone2",
+			},
+		},
+		Spec: v1.ServiceSpec{
+			Type:              v1.ServiceTypeLoadBalancer,
+			LoadBalancerClass: &ilbClass,
+		},
+	}
+	testContext.ServiceInformer.GetIndexer().Add(svc)
+	if manager.updatePreprovisioningZones(key, negtypes.VmIpEndpointType) {
+		t.Errorf("expected false for non-standalone LB class service")
+	}
+	if _, ok := manager.svcPreprovisioningZonesMap[l4MapKey]; ok {
+		t.Errorf("expected map to remain empty for non-standalone LB class service")
+	}
+
+	// Switch to standalone LB class -> detects zones
+	svc.Spec.LoadBalancerClass = &standaloneClass
+	testContext.ServiceInformer.GetIndexer().Update(svc)
+	if !manager.updatePreprovisioningZones(key, negtypes.VmIpEndpointType) {
+		t.Errorf("expected true when standalone service has zones")
+	}
+	if !manager.svcPreprovisioningZonesMap[l4MapKey].Equal(sets.New("zone1", "zone2")) {
+		t.Errorf("unexpected cached zones: %v", sets.List(manager.svcPreprovisioningZonesMap[l4MapKey]))
+	}
+
+	// Malformed annotation after valid zones -> clears map and reports change
+	svc.Annotations[l4annotations.StandalonePassthroughLBNegZonesKey] = "zone1,,zone2"
+	testContext.ServiceInformer.GetIndexer().Update(svc)
+	if !manager.updatePreprovisioningZones(key, negtypes.VmIpEndpointType) {
+		t.Errorf("expected true when transitioning from valid to malformed zones")
+	}
+	if _, ok := manager.svcPreprovisioningZonesMap[l4MapKey]; ok {
+		t.Errorf("expected key to be deleted from map on malformed annotation")
+	}
+}
+
+// TestGCDeletesPreprovisionedL4StandaloneNEGsOnServiceDeletion verifies that deleting a
+// standalone passthrough LB service causes GC to delete all zonal GCE_VM_IP NEGs tracked
+// in its SvcNEG CR — including ACTIVE node-zone NEGs, ACTIVE empty pre-provisioned NEGs,
+// and INACTIVE previously pre-provisioned NEGs — and removes the SvcNEG CR.
+func TestGCDeletesPreprovisionedL4StandaloneNEGsOnServiceDeletion(t *testing.T) {
+	manager, _, _, err := NewTestSyncerManager(fake.NewSimpleClientset())
+	if err != nil {
+		t.Fatalf("failed to create test syncer manager: %v", err)
+	}
+
+	const (
+		ns      = "test-ns"
+		svcName = "test-svc"
+	)
+	negName := manager.l4Namer.L4Backend(ns, svcName)
+	desc := utils.StandardNEGDescription{
+		ClusterUID:  string(manager.kubeSystemUID),
+		Namespace:   ns,
+		ServiceName: svcName,
+		Port:        negtypes.NegCRServicePortVmIp,
+	}.String()
+
+	type zoneNeg struct {
+		zone  string
+		state negv1beta1.NegState
+	}
+	zoneNegs := []zoneNeg{
+		{zone: negtypes.TestZone1, state: negv1beta1.ActiveState},   // node zone
+		{zone: negtypes.TestZone2, state: negv1beta1.ActiveState},   // empty pre-provisioned zone
+		{zone: negtypes.TestZone3, state: negv1beta1.InactiveState}, // shrunk/removed pre-provisioned zone
+	}
+
+	svcNegCR := &negv1beta1.ServiceNetworkEndpointGroup{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      negName,
+			Namespace: ns,
+			Labels: map[string]string{
+				negtypes.NegCRManagedByKey:   negtypes.NegCRControllerValue,
+				negtypes.NegCRServiceNameKey: svcName,
+				negtypes.NegCRServicePortKey: negtypes.NegCRServicePortVmIp,
+			},
+			Finalizers: []string{common.NegFinalizerKey},
+		},
+	}
+
+	for _, zn := range zoneNegs {
+		if err := manager.cloud.CreateNetworkEndpointGroup(&composite.NetworkEndpointGroup{
+			Version:             meta.VersionGA,
+			Name:                negName,
+			NetworkEndpointType: string(negtypes.VmIpEndpointType),
+			Description:         desc,
+		}, zn.zone, klog.TODO()); err != nil {
+			t.Fatalf("failed to create NEG in %s: %v", zn.zone, err)
+		}
+		svcNegCR.Status.NetworkEndpointGroups = append(svcNegCR.Status.NetworkEndpointGroups, negv1beta1.NegObjectReference{
+			SelfLink:            cloud.SelfLink(meta.VersionGA, "mock-project", "networkEndpointGroups", meta.ZonalKey(negName, zn.zone)),
+			NetworkEndpointType: negv1beta1.VmIpEndpointType,
+			State:               zn.state,
+		})
+	}
+
+	if _, err := manager.svcNegClient.NetworkingV1beta1().ServiceNetworkEndpointGroups(ns).Create(context2.Background(), svcNegCR, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("failed to create SvcNEG CR: %v", err)
+	}
+	manager.svcNegLister.Add(svcNegCR)
+
+	// Simulate Service deletion: syncer stopped and removed from svcPortMap.
+	manager.StopSyncer(ns, svcName)
+
+	if err := manager.GC(); err != nil {
+		t.Fatalf("manager.GC() failed: %v", err)
+	}
+
+	for _, zn := range zoneNegs {
+		_, err := manager.cloud.GetNetworkEndpointGroup(negName, zn.zone, meta.VersionGA, klog.TODO())
+		if !utils.IsNotFoundError(err) {
+			t.Errorf("expected NEG %s in %s (state=%s) to be deleted by GC, got err=%v", negName, zn.zone, zn.state, err)
+		}
+	}
+	if crs := getNegCRs(t, manager.svcNegClient, ns); len(crs) != 0 {
+		t.Errorf("expected SvcNEG CR to be deleted by GC, still present: %+v", crs)
 	}
 }

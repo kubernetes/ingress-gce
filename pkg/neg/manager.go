@@ -38,6 +38,7 @@ import (
 	"k8s.io/client-go/tools/record"
 	negv1beta1 "k8s.io/ingress-gce/pkg/apis/svcneg/v1beta1"
 	"k8s.io/ingress-gce/pkg/flags"
+	l4annotations "k8s.io/ingress-gce/pkg/l4/annotations"
 	"k8s.io/ingress-gce/pkg/neg/metrics"
 	"k8s.io/ingress-gce/pkg/neg/metrics/metricscollector"
 	"k8s.io/ingress-gce/pkg/neg/readiness"
@@ -65,6 +66,11 @@ func (k serviceKey) Key() string {
 	return fmt.Sprintf("%s/%s", k.namespace, k.name)
 }
 
+type preprovisioningZonesKey struct {
+	serviceKey
+	negType negtypes.NetworkEndpointType
+}
+
 // syncerManager contains all the active syncer goroutines and manage their lifecycle.
 type syncerManager struct {
 	namer      negtypes.NetworkEndpointGroupNamer
@@ -85,9 +91,9 @@ type syncerManager struct {
 	// key consists of service namespace and name. Value is a map of ServicePort
 	// Port:TargetPort, which represents ports that require NEG
 	svcPortMap map[serviceKey]negtypes.PortInfoMap
-	// svcPreprovisioningZonesMap keeps track of services only with pre-provisioning zones in neg annotation.
-	// key consists of service namespace and name. Value contains the last known set of zone names
-	svcPreprovisioningZonesMap map[serviceKey]sets.String
+	// svcPreprovisioningZonesMap keeps track of services with pre-provisioning zones annotations per NEG type.
+	// Key consists of service namespace, name, and NEG type. Value contains the last known set of zone names.
+	svcPreprovisioningZonesMap map[preprovisioningZonesKey]sets.Set[string]
 	// syncerMap stores the NEG syncer
 	// key consists of service namespace, name and targetPort. Value is the corresponding syncer.
 	syncerMap map[negtypes.NegSyncerKey]negtypes.NegSyncer
@@ -176,7 +182,7 @@ func newSyncerManager(namer negtypes.NetworkEndpointGroupNamer,
 		endpointSliceLister:        endpointSliceLister,
 		svcNegLister:               svcNegLister,
 		svcPortMap:                 make(map[serviceKey]negtypes.PortInfoMap),
-		svcPreprovisioningZonesMap: make(map[serviceKey]sets.String),
+		svcPreprovisioningZonesMap: make(map[preprovisioningZonesKey]sets.Set[string]),
 		syncerMap:                  make(map[negtypes.NegSyncerKey]negtypes.NegSyncer),
 		syncerMetrics:              syncerMetrics,
 		svcNegClient:               svcNegClient,
@@ -202,9 +208,9 @@ func (manager *syncerManager) EnsureSyncers(namespace, name string, newPorts neg
 	start := time.Now()
 	key := getServiceKey(namespace, name)
 
-	preprovisioningZonesChanged := false
-	if flags.F.EnableNEGPreprovisioning {
-		preprovisioningZonesChanged = manager.updatePreprovisioningZones(key)
+	preprovisioningZonesChanged := map[negtypes.NetworkEndpointType]bool{
+		negtypes.VmIpPortEndpointType: flags.F.EnableNEGPreprovisioning && manager.updatePreprovisioningZones(key, negtypes.VmIpPortEndpointType),
+		negtypes.VmIpEndpointType:     flags.F.EnableL4StandaloneNEGs && flags.F.EnableL4StandaloneNEGPreprovisioning && manager.updatePreprovisioningZones(key, negtypes.VmIpEndpointType),
 	}
 
 	currentPorts, ok := manager.svcPortMap[key]
@@ -329,8 +335,8 @@ func (manager *syncerManager) EnsureSyncers(namespace, name string, newPorts neg
 					errListSyncerStart = append(errListSyncerStart, err)
 					return
 				}
-			} else if preprovisioningZonesChanged {
-				// directly run the sync if user changed 'zones' in neg annotation
+			} else if preprovisioningZonesChanged[syncerKey.NegType] {
+				// directly run the sync if user changed pre-provisioning zones annotation
 				syncer.Sync()
 			}
 		})
@@ -348,36 +354,47 @@ func (manager *syncerManager) EnsureSyncers(namespace, name string, newPorts neg
 }
 
 // updatePreprovisioningZones updates the tracked pre-provisioning zones for the service
-// and returns true if they have changed.
-func (manager *syncerManager) updatePreprovisioningZones(key serviceKey) bool {
+// and NEG type, and returns true if they have changed.
+func (manager *syncerManager) updatePreprovisioningZones(key serviceKey, negType negtypes.NetworkEndpointType) bool {
 	// get preprovisioning zones from service annotation
-	var newZones sets.String
+	newZones := sets.New[string]()
 	obj, exists, err := manager.serviceLister.GetByKey(key.Key())
-	if err == nil && exists {
-		service := obj.(*v1.Service)
-		if svcAnnotations := negannotation.FromService(service); svcAnnotations != nil {
-			if negAnnotation, ok, err := svcAnnotations.NEGAnnotation(); err == nil && ok && negAnnotation != nil {
-				newZones = sets.NewString(negAnnotation.Zones...)
+	if err != nil {
+		manager.logger.Error(err, "Failed to retrieve service from store when checking pre-provisioning zones", "service", key.Key(), "negType", negType)
+	} else if exists {
+		if service, ok := obj.(*v1.Service); ok && service != nil {
+			var zones []string
+			var parseErr error
+			switch negType {
+			case negtypes.VmIpPortEndpointType:
+				zones, parseErr = negannotation.GetPreprovisioningZonesAnnotation(service)
+			case negtypes.VmIpEndpointType:
+				if l4annotations.HasLoadBalancerClass(service, l4annotations.StandalonePassthroughNegLoadBalancerClass) {
+					zones, parseErr = l4annotations.StandaloneNEGPreprovisioningZonesAnnotation(service)
+				}
+			}
+			if parseErr != nil {
+				manager.logger.Error(parseErr, "Failed to parse pre-provisioning zones annotation", "service", key.Key(), "negType", negType)
+			} else {
+				newZones.Insert(zones...)
 			}
 		}
 	}
-	if newZones == nil {
-		newZones = sets.NewString()
-	}
 
 	// get last known preprovisioning zones for the service
-	oldZones, ok := manager.svcPreprovisioningZonesMap[key]
+	mapKey := preprovisioningZonesKey{serviceKey: key, negType: negType}
+	oldZones, ok := manager.svcPreprovisioningZonesMap[mapKey]
 	if !ok {
-		oldZones = sets.NewString()
+		oldZones = sets.New[string]()
 	}
 
 	// compare and store them if there is a change
 	zonesChanged := !oldZones.Equal(newZones)
 	if zonesChanged {
 		if newZones.Len() == 0 {
-			delete(manager.svcPreprovisioningZonesMap, key)
+			delete(manager.svcPreprovisioningZonesMap, mapKey)
 		} else {
-			manager.svcPreprovisioningZonesMap[key] = newZones
+			manager.svcPreprovisioningZonesMap[mapKey] = newZones
 		}
 	}
 	return zonesChanged
@@ -395,7 +412,8 @@ func (manager *syncerManager) StopSyncer(namespace, name string) {
 			}
 		}
 		delete(manager.svcPortMap, key)
-		delete(manager.svcPreprovisioningZonesMap, key)
+		delete(manager.svcPreprovisioningZonesMap, preprovisioningZonesKey{serviceKey: key, negType: negtypes.VmIpPortEndpointType})
+		delete(manager.svcPreprovisioningZonesMap, preprovisioningZonesKey{serviceKey: key, negType: negtypes.VmIpEndpointType})
 	}
 }
 

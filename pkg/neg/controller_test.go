@@ -3446,3 +3446,149 @@ func TestNEGBindingUpdateRequiresSync(t *testing.T) {
 		})
 	}
 }
+
+func TestL4StandaloneNEGPreprovisioningController(t *testing.T) {
+	oldEnableL4StandaloneNEGs := flags.F.EnableL4StandaloneNEGs
+	oldEnableL4Preprov := flags.F.EnableL4StandaloneNEGPreprovisioning
+	oldEnableL7Preprov := flags.F.EnableNEGPreprovisioning
+	defer func() {
+		flags.F.EnableL4StandaloneNEGs = oldEnableL4StandaloneNEGs
+		flags.F.EnableL4StandaloneNEGPreprovisioning = oldEnableL4Preprov
+		flags.F.EnableNEGPreprovisioning = oldEnableL7Preprov
+	}()
+
+	flags.F.EnableL4StandaloneNEGs = true
+	flags.F.EnableL4StandaloneNEGPreprovisioning = true
+	flags.F.EnableNEGPreprovisioning = false
+
+	kubeClient := fake.NewSimpleClientset()
+	controller, err := newTestController(kubeClient)
+	if err != nil {
+		t.Fatalf("failed to create test controller: %v", err)
+	}
+	defer controller.stop()
+	controller.runL4ForILB = true
+	controller.runL4ForNetLB = true
+
+	recorder := record.NewFakeRecorder(10)
+	controller.recorder = recorder
+	controller.cloud = negtypes.NewFakeNetworkEndpointGroupCloud(defaultTestSubnetURL, defaultNetwork.NetworkURL)
+
+	// Leave nodes only in TestZone1.
+	for _, z := range []string{negtypes.TestZone2, negtypes.TestZone3, negtypes.TestZone4} {
+		zonegetter.DeleteFakeNodesInZone(t, z, controller.zoneGetter)
+	}
+
+	t.Run("standalone service merges preprovisioning zones into neg-status and increments metric", func(t *testing.T) {
+		svc := newL4LBServiceWithLoadBalancerClass(controller, l4annotations.StandalonePassthroughNegLoadBalancerClass)
+		svc.Name = "standalone-preprov-svc"
+		svc.Annotations[l4annotations.StandalonePassthroughLBNegZonesKey] = fmt.Sprintf("%s,%s", negtypes.TestZone2, negtypes.TestZone3)
+		if _, err := kubeClient.CoreV1().Services(svc.Namespace).Create(context.Background(), svc, metav1.CreateOptions{}); err != nil {
+			t.Fatalf("failed to create service: %v", err)
+		}
+		controller.serviceLister.Add(svc)
+
+		portInfoMap := make(negtypes.PortInfoMap)
+		negUsage := metricscollector.NegServiceState{}
+		if err := controller.mergeVmIpNEGsPortInfo(svc, types.NamespacedName{Namespace: svc.Namespace, Name: svc.Name}, portInfoMap, &negUsage, defaultNetwork); err != nil {
+			t.Fatalf("mergeVmIpNEGsPortInfo() error = %v", err)
+		}
+		if negUsage.PreprovisionedNeg != 1 {
+			t.Errorf("negUsage.PreprovisionedNeg = %d, want 1", negUsage.PreprovisionedNeg)
+		}
+
+		if err := controller.syncNegStatusAnnotation(svc.Namespace, svc.Name, portInfoMap); err != nil {
+			t.Fatalf("syncNegStatusAnnotation() error = %v", err)
+		}
+		updatedSvc, err := kubeClient.CoreV1().Services(svc.Namespace).Get(context.Background(), svc.Name, metav1.GetOptions{})
+		if err != nil {
+			t.Fatalf("failed to get updated service: %v", err)
+		}
+		negStatus, found, err := negannotation.FromService(updatedSvc).NEGStatus()
+		if err != nil || !found {
+			t.Fatalf("NEGStatus() found=%v, err=%v", found, err)
+		}
+		wantZones := sets.New(negtypes.TestZone1, negtypes.TestZone2, negtypes.TestZone3)
+		if !sets.New(negStatus.Zones...).Equal(wantZones) {
+			t.Errorf("neg-status zones = %v, want %v", negStatus.Zones, sets.List(wantZones))
+		}
+	})
+
+	t.Run("invalid zones annotation falls back to node zones and emits warning event", func(t *testing.T) {
+		svc := newL4LBServiceWithLoadBalancerClass(controller, l4annotations.StandalonePassthroughNegLoadBalancerClass)
+		svc.Name = "standalone-invalid-preprov-svc"
+		svc.Annotations[l4annotations.StandalonePassthroughLBNegZonesKey] = "us-east1-b"
+		if _, err := kubeClient.CoreV1().Services(svc.Namespace).Create(context.Background(), svc, metav1.CreateOptions{}); err != nil {
+			t.Fatalf("failed to create service: %v", err)
+		}
+		controller.serviceLister.Add(svc)
+
+		portInfoMap := make(negtypes.PortInfoMap)
+		negUsage := metricscollector.NegServiceState{}
+		if err := controller.mergeVmIpNEGsPortInfo(svc, types.NamespacedName{Namespace: svc.Namespace, Name: svc.Name}, portInfoMap, &negUsage, defaultNetwork); err != nil {
+			t.Fatalf("mergeVmIpNEGsPortInfo() error = %v", err)
+		}
+
+		if err := controller.syncNegStatusAnnotation(svc.Namespace, svc.Name, portInfoMap); err != nil {
+			t.Fatalf("syncNegStatusAnnotation() error = %v", err)
+		}
+		updatedSvc, err := kubeClient.CoreV1().Services(svc.Namespace).Get(context.Background(), svc.Name, metav1.GetOptions{})
+		if err != nil {
+			t.Fatalf("failed to get updated service: %v", err)
+		}
+		negStatus, found, err := negannotation.FromService(updatedSvc).NEGStatus()
+		if err != nil || !found {
+			t.Fatalf("NEGStatus() found=%v, err=%v", found, err)
+		}
+		wantZones := sets.New(negtypes.TestZone1)
+		if !sets.New(negStatus.Zones...).Equal(wantZones) {
+			t.Errorf("neg-status zones = %v, want %v", negStatus.Zones, sets.List(wantZones))
+		}
+
+		var gotEvent string
+		select {
+		case gotEvent = <-recorder.Events:
+		default:
+			t.Fatalf("expected warning event IgnoreZonePreprovisioningAnnotation, got none")
+		}
+		if !strings.Contains(gotEvent, apiv1.EventTypeWarning) || !strings.Contains(gotEvent, "IgnoreZonePreprovisioningAnnotation") {
+			t.Errorf("got event %q, want warning event with IgnoreZonePreprovisioningAnnotation", gotEvent)
+		}
+	})
+
+	t.Run("non-standalone ILB service ignores standalone preprovisioning zones annotation", func(t *testing.T) {
+		svc := newL4LBServiceWithLoadBalancerClass(controller, l4annotations.RegionalInternalLoadBalancerClass)
+		svc.Name = "ilb-svc-with-standalone-zones"
+		svc.Finalizers = append(svc.Finalizers, common.ILBFinalizerV2)
+		svc.Annotations[l4annotations.StandalonePassthroughLBNegZonesKey] = "*"
+		if _, err := kubeClient.CoreV1().Services(svc.Namespace).Create(context.Background(), svc, metav1.CreateOptions{}); err != nil {
+			t.Fatalf("failed to create service: %v", err)
+		}
+		controller.serviceLister.Add(svc)
+
+		portInfoMap := make(negtypes.PortInfoMap)
+		negUsage := metricscollector.NegServiceState{}
+		if err := controller.mergeVmIpNEGsPortInfo(svc, types.NamespacedName{Namespace: svc.Namespace, Name: svc.Name}, portInfoMap, &negUsage, defaultNetwork); err != nil {
+			t.Fatalf("mergeVmIpNEGsPortInfo() error = %v", err)
+		}
+		if negUsage.PreprovisionedNeg != 0 {
+			t.Errorf("negUsage.PreprovisionedNeg = %d, want 0", negUsage.PreprovisionedNeg)
+		}
+
+		if err := controller.syncNegStatusAnnotation(svc.Namespace, svc.Name, portInfoMap); err != nil {
+			t.Fatalf("syncNegStatusAnnotation() error = %v", err)
+		}
+		updatedSvc, err := kubeClient.CoreV1().Services(svc.Namespace).Get(context.Background(), svc.Name, metav1.GetOptions{})
+		if err != nil {
+			t.Fatalf("failed to get updated service: %v", err)
+		}
+		negStatus, found, err := negannotation.FromService(updatedSvc).NEGStatus()
+		if err != nil || !found {
+			t.Fatalf("NEGStatus() found=%v, err=%v", found, err)
+		}
+		wantZones := sets.New(negtypes.TestZone1)
+		if !sets.New(negStatus.Zones...).Equal(wantZones) {
+			t.Errorf("neg-status zones = %v, want %v", negStatus.Zones, sets.List(wantZones))
+		}
+	})
+}

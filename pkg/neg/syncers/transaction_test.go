@@ -48,6 +48,7 @@ import (
 	negv1beta1 "k8s.io/ingress-gce/pkg/apis/svcneg/v1beta1"
 	"k8s.io/ingress-gce/pkg/composite"
 	"k8s.io/ingress-gce/pkg/flags"
+	l4annotations "k8s.io/ingress-gce/pkg/l4/annotations"
 	"k8s.io/ingress-gce/pkg/neg/metrics"
 	"k8s.io/ingress-gce/pkg/neg/metrics/metricscollector"
 	"k8s.io/ingress-gce/pkg/neg/readiness"
@@ -6916,5 +6917,589 @@ func TestTransactionSyncerExpectedNEGDescription(t *testing.T) {
 				t.Errorf("expectedNEGDescription() = %#v, want %#v", got, tc.want)
 			}
 		})
+	}
+}
+
+type erroringZonesCloud struct {
+	negtypes.NetworkEndpointGroupCloud
+	zonesErr error
+}
+
+func (e *erroringZonesCloud) Zones() ([]string, error) {
+	return nil, e.zonesErr
+}
+
+func TestL4StandaloneNEGPreprovisioning(t *testing.T) {
+	prevEnableL4StandaloneNEGs := flags.F.EnableL4StandaloneNEGs
+	prevEnableL4StandaloneNEGPreprovisioning := flags.F.EnableL4StandaloneNEGPreprovisioning
+	prevEnableNEGPreprovisioning := flags.F.EnableNEGPreprovisioning
+	prevEnableMSCPhase1 := flags.F.EnableMultiSubnetClusterPhase1
+	prevNodeTopologyCRName := flags.F.NodeTopologyCRName
+	defer func() {
+		flags.F.EnableL4StandaloneNEGs = prevEnableL4StandaloneNEGs
+		flags.F.EnableL4StandaloneNEGPreprovisioning = prevEnableL4StandaloneNEGPreprovisioning
+		flags.F.EnableNEGPreprovisioning = prevEnableNEGPreprovisioning
+		flags.F.EnableMultiSubnetClusterPhase1 = prevEnableMSCPhase1
+		flags.F.NodeTopologyCRName = prevNodeTopologyCRName
+	}()
+
+	flags.F.EnableMultiSubnetClusterPhase1 = true
+	flags.F.NodeTopologyCRName = "default"
+
+	standaloneClass := l4annotations.StandalonePassthroughNegLoadBalancerClass
+	ilbClass := l4annotations.RegionalInternalLoadBalancerClass
+	netLBClass := l4annotations.RegionalExternalLoadBalancerClass
+	testNetwork := cloud.ResourcePath("network", &meta.Key{Name: "test-network"})
+
+	type negExpectation struct {
+		name  string
+		zone  string
+		state negv1beta1.NegState
+	}
+
+	testCases := []struct {
+		desc                     string
+		enableL4StandaloneNEGs   bool
+		enableL4Preprov          bool
+		enableL7Preprov          bool
+		nodeZones                []string
+		additionalSubnet         bool
+		customName               string
+		negBindingName           string
+		lbClass                  *string
+		annotations              map[string]string
+		zonesErr                 error
+		wantNEGs                 []negExpectation
+		wantWarningEventContains string
+	}{
+		{
+			desc:                   "union of node zones and pre-provisioning zones creates empty ACTIVE NEGs",
+			enableL4StandaloneNEGs: true,
+			enableL4Preprov:        true,
+			nodeZones:              []string{negtypes.TestZone1},
+			lbClass:                &standaloneClass,
+			annotations: map[string]string{
+				l4annotations.StandalonePassthroughLBNegZonesKey: fmt.Sprintf("%s,%s", negtypes.TestZone2, negtypes.TestZone3),
+			},
+			wantNEGs: []negExpectation{
+				{name: testL4NegName, zone: negtypes.TestZone1, state: negv1beta1.ActiveState},
+				{name: testL4NegName, zone: negtypes.TestZone2, state: negv1beta1.ActiveState},
+				{name: testL4NegName, zone: negtypes.TestZone3, state: negv1beta1.ActiveState},
+			},
+		},
+		{
+			desc:                   "zero-node cluster still creates pre-provisioned ACTIVE NEGs",
+			enableL4StandaloneNEGs: true,
+			enableL4Preprov:        true,
+			nodeZones:              nil,
+			lbClass:                &standaloneClass,
+			annotations: map[string]string{
+				l4annotations.StandalonePassthroughLBNegZonesKey: fmt.Sprintf("%s,%s", negtypes.TestZone1, negtypes.TestZone2),
+			},
+			wantNEGs: []negExpectation{
+				{name: testL4NegName, zone: negtypes.TestZone1, state: negv1beta1.ActiveState},
+				{name: testL4NegName, zone: negtypes.TestZone2, state: negv1beta1.ActiveState},
+			},
+		},
+		{
+			desc:                   "zonal cluster with wildcard expands to all regional zones",
+			enableL4StandaloneNEGs: true,
+			enableL4Preprov:        true,
+			nodeZones:              []string{negtypes.TestZone1},
+			lbClass:                &standaloneClass,
+			annotations: map[string]string{
+				l4annotations.StandalonePassthroughLBNegZonesKey: "*",
+			},
+			wantNEGs: []negExpectation{
+				{name: testL4NegName, zone: negtypes.TestZone1, state: negv1beta1.ActiveState},
+				{name: testL4NegName, zone: negtypes.TestZone2, state: negv1beta1.ActiveState},
+				{name: testL4NegName, zone: negtypes.TestZone3, state: negv1beta1.ActiveState},
+				{name: testL4NegName, zone: negtypes.TestZone4, state: negv1beta1.ActiveState},
+			},
+		},
+		{
+			desc:                   "multi-subnet cluster creates NEGs for effective zones x cluster subnets",
+			enableL4StandaloneNEGs: true,
+			enableL4Preprov:        true,
+			nodeZones:              []string{negtypes.TestZone1},
+			additionalSubnet:       true,
+			lbClass:                &standaloneClass,
+			annotations: map[string]string{
+				l4annotations.StandalonePassthroughLBNegZonesKey: fmt.Sprintf("%s,%s", negtypes.TestZone2, negtypes.TestZone3),
+			},
+			// Populated dynamically for the non-default subnet NEG name in test body.
+		},
+		{
+			desc:                   "custom NEG name with pre-provisioning and MSC",
+			enableL4StandaloneNEGs: true,
+			enableL4Preprov:        true,
+			nodeZones:              []string{negtypes.TestZone1},
+			additionalSubnet:       true,
+			customName:             "my-custom-l4-neg",
+			lbClass:                &standaloneClass,
+			annotations: map[string]string{
+				l4annotations.StandalonePassthroughLBNegZonesKey: negtypes.TestZone2,
+			},
+		},
+		{
+			desc:                   "invalid cross-region zone falls back to node zones and emits Warning event",
+			enableL4StandaloneNEGs: true,
+			enableL4Preprov:        true,
+			nodeZones:              []string{negtypes.TestZone1},
+			lbClass:                &standaloneClass,
+			annotations: map[string]string{
+				l4annotations.StandalonePassthroughLBNegZonesKey: fmt.Sprintf("%s,other-region-a", negtypes.TestZone2),
+			},
+			wantNEGs: []negExpectation{
+				{name: testL4NegName, zone: negtypes.TestZone1, state: negv1beta1.ActiveState},
+			},
+			wantWarningEventContains: "IgnoreZonePreprovisioningAnnotation",
+		},
+		{
+			desc:                   "malformed annotation falls back to node zones and emits Warning event",
+			enableL4StandaloneNEGs: true,
+			enableL4Preprov:        true,
+			nodeZones:              []string{negtypes.TestZone1},
+			lbClass:                &standaloneClass,
+			annotations: map[string]string{
+				l4annotations.StandalonePassthroughLBNegZonesKey: fmt.Sprintf("%s,,%s", negtypes.TestZone2, negtypes.TestZone3),
+			},
+			wantNEGs: []negExpectation{
+				{name: testL4NegName, zone: negtypes.TestZone1, state: negv1beta1.ActiveState},
+			},
+			wantWarningEventContains: "IgnoreZonePreprovisioningAnnotation",
+		},
+		{
+			desc:                   "cloud zone-list error falls back to node zones and emits Warning event",
+			enableL4StandaloneNEGs: true,
+			enableL4Preprov:        true,
+			nodeZones:              []string{negtypes.TestZone1},
+			lbClass:                &standaloneClass,
+			annotations: map[string]string{
+				l4annotations.StandalonePassthroughLBNegZonesKey: "*",
+			},
+			zonesErr: errors.New("gce list zones unavailable"),
+			wantNEGs: []negExpectation{
+				{name: testL4NegName, zone: negtypes.TestZone1, state: negv1beta1.ActiveState},
+			},
+			wantWarningEventContains: "IgnoreZonePreprovisioningAnnotation",
+		},
+		{
+			desc:                   "feature flag disabled ignores pre-provisioning annotation",
+			enableL4StandaloneNEGs: true,
+			enableL4Preprov:        false,
+			enableL7Preprov:        true,
+			nodeZones:              []string{negtypes.TestZone1},
+			lbClass:                &standaloneClass,
+			annotations: map[string]string{
+				l4annotations.StandalonePassthroughLBNegZonesKey: "*",
+			},
+			wantNEGs: []negExpectation{
+				{name: testL4NegName, zone: negtypes.TestZone1, state: negv1beta1.ActiveState},
+			},
+		},
+		{
+			desc:                   "non-standalone ILB service ignores standalone zones annotation",
+			enableL4StandaloneNEGs: true,
+			enableL4Preprov:        true,
+			enableL7Preprov:        true,
+			nodeZones:              []string{negtypes.TestZone1},
+			lbClass:                &ilbClass,
+			annotations: map[string]string{
+				l4annotations.StandalonePassthroughLBNegZonesKey: "*",
+			},
+			wantNEGs: []negExpectation{
+				{name: testL4NegName, zone: negtypes.TestZone1, state: negv1beta1.ActiveState},
+			},
+		},
+		{
+			desc:                   "non-standalone NetLB service ignores standalone zones annotation",
+			enableL4StandaloneNEGs: true,
+			enableL4Preprov:        true,
+			enableL7Preprov:        true,
+			nodeZones:              []string{negtypes.TestZone1},
+			lbClass:                &netLBClass,
+			annotations: map[string]string{
+				l4annotations.StandalonePassthroughLBNegZonesKey: "*",
+			},
+			wantNEGs: []negExpectation{
+				{name: testL4NegName, zone: negtypes.TestZone1, state: negv1beta1.ActiveState},
+			},
+		},
+		{
+			desc:                   "GCE_VM_IP syncer ignores L7 cloud.google.com/neg zones",
+			enableL4StandaloneNEGs: true,
+			enableL4Preprov:        true,
+			enableL7Preprov:        true,
+			nodeZones:              []string{negtypes.TestZone1},
+			lbClass:                &standaloneClass,
+			annotations: map[string]string{
+				negannotation.NEGAnnotationKey: fmt.Sprintf(`{"exposed_ports":{"80":{}},"zones":[%q]}`, negtypes.TestZone2),
+			},
+			wantNEGs: []negExpectation{
+				{name: testL4NegName, zone: negtypes.TestZone1, state: negv1beta1.ActiveState},
+			},
+		},
+		{
+			desc:                   "NEGBinding syncer ignores standalone zones annotation",
+			enableL4StandaloneNEGs: true,
+			enableL4Preprov:        true,
+			nodeZones:              []string{negtypes.TestZone1},
+			negBindingName:         "test-binding",
+			lbClass:                &standaloneClass,
+			annotations: map[string]string{
+				l4annotations.StandalonePassthroughLBNegZonesKey: "*",
+			},
+			wantNEGs: []negExpectation{
+				{name: testL4NegName, zone: negtypes.TestZone1, state: negv1beta1.ActiveState},
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			flags.F.EnableL4StandaloneNEGs = tc.enableL4StandaloneNEGs
+			flags.F.EnableL4StandaloneNEGPreprovisioning = tc.enableL4Preprov
+			flags.F.EnableNEGPreprovisioning = tc.enableL7Preprov
+
+			var testCloud negtypes.NetworkEndpointGroupCloud = negtypes.NewFakeNetworkEndpointGroupCloud(defaultTestSubnetURL, testNetwork)
+			if tc.zonesErr != nil {
+				testCloud = &erroringZonesCloud{NetworkEndpointGroupCloud: testCloud, zonesErr: tc.zonesErr}
+			}
+
+			_, ts, err := newTestTransactionSyncer(testCloud, negtypes.VmIpEndpointType, tc.customName)
+			if err != nil {
+				t.Fatalf("failed to initialize transaction syncer: %v", err)
+			}
+			recorder := record.NewFakeRecorder(10)
+			ts.recorder = recorder
+
+			zg := ts.topologyProvider.(*zonegetter.ZoneGetter)
+			for _, z := range []string{negtypes.TestZone1, negtypes.TestZone2, negtypes.TestZone3, negtypes.TestZone4} {
+				zonegetter.DeleteFakeNodesInZone(t, z, zg)
+			}
+			for i, z := range tc.nodeZones {
+				if err := zonegetter.AddFakeNodes(zg, z, fmt.Sprintf("node-%d", i)); err != nil {
+					t.Fatalf("failed to add fake node in %s: %v", z, err)
+				}
+			}
+
+			if tc.additionalSubnet {
+				nodeTopologyCR := &nodetopologyv1.NodeTopology{
+					ObjectMeta: metav1.ObjectMeta{Name: flags.F.NodeTopologyCRName},
+					Status: nodetopologyv1.NodeTopologyStatus{
+						Subnets: []nodetopologyv1.SubnetConfig{
+							{Name: defaultTestSubnet, SubnetPath: defaultTestSubnetURL},
+							{Name: additionalTestSubnet, SubnetPath: fmt.Sprintf("projects/mock-project/regions/test-region/subnetworks/%s", additionalTestSubnet)},
+						},
+					},
+				}
+				if err := zonegetter.AddNodeTopologyCR(zg, nodeTopologyCR); err != nil {
+					t.Fatalf("failed to add NodeTopology CR: %v", err)
+				}
+				zonegetter.SetNodeTopologyHasSynced(zg, func() bool { return true })
+			}
+
+			svc := &corev1.Service{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:        ts.Name,
+					Namespace:   ts.Namespace,
+					Annotations: tc.annotations,
+				},
+				Spec: corev1.ServiceSpec{
+					Type:              corev1.ServiceTypeLoadBalancer,
+					LoadBalancerClass: tc.lbClass,
+				},
+			}
+			ts.serviceLister.Add(svc)
+
+			svcNegClient := ts.statusHandler.(*negstatushandler.TestSvcNegStatusHandler).SvcNEGClient()
+			svcNegLister := ts.statusHandler.(*negstatushandler.TestSvcNegStatusHandler).SvcNEGLister()
+			origCR := createNegCR(ts.NegName, metav1.Now(), false, false, nil)
+			svcNeg, err := svcNegClient.NetworkingV1beta1().ServiceNetworkEndpointGroups(ts.Namespace).Create(context.Background(), origCR, metav1.CreateOptions{})
+			if err != nil {
+				t.Fatalf("failed to create test NEG CR: %v", err)
+			}
+			svcNegLister.Add(svcNeg)
+
+			if tc.negBindingName != "" {
+				ts.NegSyncerKey.NEGBindingName = tc.negBindingName
+				zonesMap, err := ts.listTargetZonesPerSubnet()
+				if err != nil {
+					t.Fatalf("listTargetZonesPerSubnet() failed: %v", err)
+				}
+				wantZones := sets.New(tc.nodeZones...)
+				if !zonesMap[defaultTestSubnet].Equal(wantZones) {
+					t.Errorf("listTargetZonesPerSubnet() = %v, want %v", zonesMap[defaultTestSubnet].UnsortedList(), wantZones.UnsortedList())
+				}
+				return
+			}
+
+			if _, err := ts.ensureNetworkEndpointGroups(); err != nil {
+				t.Fatalf("ensureNetworkEndpointGroups() failed: %v", err)
+			}
+
+			wantNEGs := tc.wantNEGs
+			if tc.additionalSubnet {
+				nonDefaultNegName, err := ts.getNonDefaultSubnetNEGName(additionalTestSubnet)
+				if err != nil {
+					t.Fatalf("getNonDefaultSubnetNEGName() failed: %v", err)
+				}
+				baseName := ts.NegName
+				zones := []string{negtypes.TestZone1, negtypes.TestZone2}
+				if tc.customName == "" {
+					zones = append(zones, negtypes.TestZone3)
+				}
+				for _, z := range zones {
+					wantNEGs = append(wantNEGs,
+						negExpectation{name: baseName, zone: z, state: negv1beta1.ActiveState},
+						negExpectation{name: nonDefaultNegName, zone: z, state: negv1beta1.ActiveState},
+					)
+				}
+			}
+
+			// Verify GCE NEGs created
+			cloudNEGs, err := ts.cloud.AggregatedListNetworkEndpointGroup(ts.NegSyncerKey.GetAPIVersion(), klog.TODO())
+			if err != nil {
+				t.Fatalf("AggregatedListNetworkEndpointGroup() failed: %v", err)
+			}
+			gotCloudNEGs := sets.New[negZoneKey]()
+			for key, neg := range cloudNEGs {
+				gotCloudNEGs.Insert(negZoneKey{negName: neg.Name, zone: key.Zone})
+				if tc.customName != "" {
+					expectedDesc := utils.CustomL4PassthroughNEGDescription{
+						Desc: utils.StandardNEGDescription{
+							ClusterUID:  string(kubeSystemUID),
+							Namespace:   ts.Namespace,
+							ServiceName: ts.Name,
+							Port:        "0",
+						},
+					}
+					if neg.Description != expectedDesc.String() {
+						t.Errorf("NEG %s in %s description = %q, want %q", neg.Name, key.Zone, neg.Description, expectedDesc.String())
+					}
+				}
+			}
+			wantCloudNEGs := sets.New[negZoneKey]()
+			for _, w := range wantNEGs {
+				wantCloudNEGs.Insert(negZoneKey{negName: w.name, zone: w.zone})
+			}
+			if !gotCloudNEGs.Equal(wantCloudNEGs) {
+				t.Errorf("GCE NEGs = %v, want %v", gotCloudNEGs.UnsortedList(), wantCloudNEGs.UnsortedList())
+			}
+
+			// Verify SvcNEG status refs are ACTIVE
+			negCR, err := svcNegClient.NetworkingV1beta1().ServiceNetworkEndpointGroups(ts.Namespace).Get(context.Background(), ts.NegName, metav1.GetOptions{})
+			if err != nil {
+				t.Fatalf("failed to get SvcNEG CR: %v", err)
+			}
+			gotStatus := make(map[negZoneKey]negv1beta1.NegState)
+			for _, ref := range negCR.Status.NetworkEndpointGroups {
+				id, err := cloud.ParseResourceURL(ref.SelfLink)
+				if err != nil {
+					t.Fatalf("failed to parse ref selfLink %q: %v", ref.SelfLink, err)
+				}
+				gotStatus[negZoneKey{negName: id.Key.Name, zone: id.Key.Zone}] = ref.State
+			}
+			wantStatus := make(map[negZoneKey]negv1beta1.NegState)
+			for _, w := range wantNEGs {
+				wantStatus[negZoneKey{negName: w.name, zone: w.zone}] = w.state
+			}
+			if diff := cmp.Diff(wantStatus, gotStatus); diff != "" {
+				t.Errorf("SvcNEG status mismatch (-want +got):\n%s", diff)
+			}
+
+			// Verify Warning event if expected
+			var events []string
+			for len(recorder.Events) > 0 {
+				events = append(events, <-recorder.Events)
+			}
+			if tc.wantWarningEventContains != "" {
+				found := false
+				for _, e := range events {
+					if strings.Contains(e, corev1.EventTypeWarning) && strings.Contains(e, tc.wantWarningEventContains) {
+						found = true
+						break
+					}
+				}
+				if !found {
+					t.Errorf("expected Warning event containing %q, got events: %v", tc.wantWarningEventContains, events)
+				}
+			}
+		})
+	}
+}
+
+// TestL4StandaloneNEGPreprovisioningLifecycleAndScaleOut tests the end-to-end syncInternal lifecycle:
+//  1. Initial sync with nodes in zone1 and pre-provisioning zones "zone2,zone3":
+//     NEGs created in zone1 (populated with node1), zone2 (empty), zone3 (empty); all ACTIVE.
+//  2. Scale-out: add a node in zone2 -> syncInternal populates the existing pre-provisioned zone2 NEG.
+//  3. Shrink annotation to "zone2": zone1 & zone2 stay ACTIVE, zone3 becomes INACTIVE (not deleted from GCE).
+//  4. Remove annotation: zone1 & zone2 stay ACTIVE (both now have nodes), zone3 remains INACTIVE (not deleted).
+func TestL4StandaloneNEGPreprovisioningLifecycleAndScaleOut(t *testing.T) {
+	prevEnableL4StandaloneNEGs := flags.F.EnableL4StandaloneNEGs
+	prevEnableL4StandaloneNEGPreprovisioning := flags.F.EnableL4StandaloneNEGPreprovisioning
+	prevEnableMSCPhase1 := flags.F.EnableMultiSubnetClusterPhase1
+	prevNodeTopologyCRName := flags.F.NodeTopologyCRName
+	defer func() {
+		flags.F.EnableL4StandaloneNEGs = prevEnableL4StandaloneNEGs
+		flags.F.EnableL4StandaloneNEGPreprovisioning = prevEnableL4StandaloneNEGPreprovisioning
+		flags.F.EnableMultiSubnetClusterPhase1 = prevEnableMSCPhase1
+		flags.F.NodeTopologyCRName = prevNodeTopologyCRName
+	}()
+
+	flags.F.EnableL4StandaloneNEGs = true
+	flags.F.EnableL4StandaloneNEGPreprovisioning = true
+	flags.F.EnableMultiSubnetClusterPhase1 = true
+	flags.F.NodeTopologyCRName = "default"
+
+	testNetwork := cloud.ResourcePath("network", &meta.Key{Name: "test-network"})
+	fakeCloud := negtypes.NewFakeNetworkEndpointGroupCloud(defaultTestSubnetURL, testNetwork)
+	_, ts, err := newTestTransactionSyncer(fakeCloud, negtypes.VmIpEndpointType, "")
+	if err != nil {
+		t.Fatalf("failed to initialize transaction syncer: %v", err)
+	}
+	(ts.syncer.(*syncer)).stopped = false
+
+	// Use ClusterL4EndpointsCalculator (externalTrafficPolicy: Cluster) so any ready node becomes an endpoint.
+	zg := ts.topologyProvider.(*zonegetter.ZoneGetter)
+	ts.EpCalculatorMode = negtypes.L4ClusterMode
+	ts.endpointsCalculator = NewClusterL4EndpointsCalculator(ClusterL4EndpointsCalculatorParams{
+		ZoneGetter:  zg,
+		SvcId:       ts.Name + "/" + ts.Namespace,
+		NetworkInfo: &ts.networkInfo,
+		LbType:      negtypes.L4ExternalLB,
+		NegMetrics:  ts.negMetrics,
+	}, klog.TODO())
+
+	for _, z := range []string{negtypes.TestZone1, negtypes.TestZone2, negtypes.TestZone3, negtypes.TestZone4} {
+		zonegetter.DeleteFakeNodesInZone(t, z, zg)
+	}
+	if err := zonegetter.AddFakeNodes(zg, negtypes.TestZone1, "node-zone1"); err != nil {
+		t.Fatalf("failed to add node in zone1: %v", err)
+	}
+
+	standaloneClass := l4annotations.StandalonePassthroughNegLoadBalancerClass
+	svc := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      ts.Name,
+			Namespace: ts.Namespace,
+			Annotations: map[string]string{
+				l4annotations.StandalonePassthroughLBNegZonesKey: fmt.Sprintf("%s,%s", negtypes.TestZone2, negtypes.TestZone3),
+			},
+		},
+		Spec: corev1.ServiceSpec{
+			Type:              corev1.ServiceTypeLoadBalancer,
+			LoadBalancerClass: &standaloneClass,
+		},
+	}
+	ts.serviceLister.Add(svc)
+
+	eps := &discovery.EndpointSlice{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      ts.Name + "-eps",
+			Namespace: ts.Namespace,
+			Labels:    map[string]string{discovery.LabelServiceName: ts.Name},
+		},
+		AddressType: discovery.AddressTypeIPv4,
+	}
+	ts.endpointSliceLister.Add(eps)
+
+	svcNegClient := ts.statusHandler.(*negstatushandler.TestSvcNegStatusHandler).SvcNEGClient()
+	svcNegLister := ts.statusHandler.(*negstatushandler.TestSvcNegStatusHandler).SvcNEGLister()
+	svcNeg, err := svcNegClient.NetworkingV1beta1().ServiceNetworkEndpointGroups(ts.Namespace).Create(context.Background(), createNegCR(ts.NegName, metav1.Now(), false, false, nil), metav1.CreateOptions{})
+	if err != nil {
+		t.Fatalf("failed to create SvcNEG CR: %v", err)
+	}
+	svcNegLister.Add(svcNeg)
+
+	runSync := func(step string) map[string]negv1beta1.NegState {
+		t.Helper()
+		if err := ts.syncInternal(); err != nil {
+			t.Fatalf("%s: syncInternal() failed: %v", step, err)
+		}
+		// Wait for any async attach/detach transactions to finish.
+		if err := wait.PollUntilContextTimeout(context.Background(), 10*time.Millisecond, 5*time.Second, true, func(ctx context.Context) (bool, error) {
+			return len(ts.transactions.Keys()) == 0, nil
+		}); err != nil {
+			t.Fatalf("%s: timed out waiting for transactions to complete: %v", step, err)
+		}
+		cr, err := svcNegClient.NetworkingV1beta1().ServiceNetworkEndpointGroups(ts.Namespace).Get(context.Background(), ts.NegName, metav1.GetOptions{})
+		if err != nil {
+			t.Fatalf("%s: failed to get SvcNEG CR: %v", step, err)
+		}
+		svcNegLister.Update(cr)
+		states := make(map[string]negv1beta1.NegState)
+		for _, ref := range cr.Status.NetworkEndpointGroups {
+			id, err := cloud.ParseResourceURL(ref.SelfLink)
+			if err != nil {
+				t.Fatalf("%s: failed to parse selfLink %q: %v", step, ref.SelfLink, err)
+			}
+			states[id.Key.Zone] = ref.State
+		}
+		return states
+	}
+
+	// Step 1: Initial sync -> zone1 has endpoint, zone2 & zone3 are empty ACTIVE NEGs.
+	gotStates := runSync("step 1 (initial pre-provisioning)")
+	wantStates := map[string]negv1beta1.NegState{
+		negtypes.TestZone1: negv1beta1.ActiveState,
+		negtypes.TestZone2: negv1beta1.ActiveState,
+		negtypes.TestZone3: negv1beta1.ActiveState,
+	}
+	if diff := cmp.Diff(wantStates, gotStates); diff != "" {
+		t.Fatalf("step 1 SvcNEG states mismatch (-want +got):\n%s", diff)
+	}
+	epsZone1, err := fakeCloud.ListNetworkEndpoints(ts.NegName, negtypes.TestZone1, false, meta.VersionGA, klog.TODO())
+	if err != nil || len(epsZone1) != 1 {
+		t.Fatalf("step 1: expected 1 endpoint in zone1 NEG, got %d (err=%v)", len(epsZone1), err)
+	}
+	epsZone2, err := fakeCloud.ListNetworkEndpoints(ts.NegName, negtypes.TestZone2, false, meta.VersionGA, klog.TODO())
+	if err != nil || len(epsZone2) != 0 {
+		t.Fatalf("step 1: expected 0 endpoints in pre-provisioned zone2 NEG, got %d (err=%v)", len(epsZone2), err)
+	}
+	epsZone3, err := fakeCloud.ListNetworkEndpoints(ts.NegName, negtypes.TestZone3, false, meta.VersionGA, klog.TODO())
+	if err != nil || len(epsZone3) != 0 {
+		t.Fatalf("step 1: expected 0 endpoints in pre-provisioned zone3 NEG, got %d (err=%v)", len(epsZone3), err)
+	}
+
+	// Step 2: Scale out into pre-provisioned zone2 -> zone2 NEG gets populated.
+	if err := zonegetter.AddFakeNodes(zg, negtypes.TestZone2, "node-zone2"); err != nil {
+		t.Fatalf("failed to add node in zone2: %v", err)
+	}
+	gotStates = runSync("step 2 (scale-out into zone2)")
+	if diff := cmp.Diff(wantStates, gotStates); diff != "" {
+		t.Fatalf("step 2 SvcNEG states mismatch (-want +got):\n%s", diff)
+	}
+	epsZone2, err = fakeCloud.ListNetworkEndpoints(ts.NegName, negtypes.TestZone2, false, meta.VersionGA, klog.TODO())
+	if err != nil || len(epsZone2) != 1 || epsZone2[0].NetworkEndpoint.Instance != "node-zone2" {
+		t.Fatalf("step 2: expected node-zone2 endpoint in pre-provisioned zone2 NEG, got %+v (err=%v)", epsZone2, err)
+	}
+
+	// Step 3: Shrink annotation to "zone2" -> zone3 becomes INACTIVE, NOT deleted from GCE.
+	svc.Annotations[l4annotations.StandalonePassthroughLBNegZonesKey] = negtypes.TestZone2
+	ts.serviceLister.Update(svc)
+	gotStates = runSync("step 3 (shrink annotation)")
+	wantStatesStep3 := map[string]negv1beta1.NegState{
+		negtypes.TestZone1: negv1beta1.ActiveState,
+		negtypes.TestZone2: negv1beta1.ActiveState,
+		negtypes.TestZone3: negv1beta1.InactiveState,
+	}
+	if diff := cmp.Diff(wantStatesStep3, gotStates); diff != "" {
+		t.Fatalf("step 3 SvcNEG states mismatch (-want +got):\n%s", diff)
+	}
+	if _, err := fakeCloud.GetNetworkEndpointGroup(ts.NegName, negtypes.TestZone3, meta.VersionGA, klog.TODO()); err != nil {
+		t.Fatalf("step 3: expected zone3 NEG to remain on GCE after shrinking annotation, got err: %v", err)
+	}
+
+	// Step 4: Remove annotation completely -> node zones (zone1, zone2) stay ACTIVE, zone3 stays INACTIVE and exists on GCE.
+	delete(svc.Annotations, l4annotations.StandalonePassthroughLBNegZonesKey)
+	ts.serviceLister.Update(svc)
+	gotStates = runSync("step 4 (remove annotation)")
+	if diff := cmp.Diff(wantStatesStep3, gotStates); diff != "" {
+		t.Fatalf("step 4 SvcNEG states mismatch (-want +got):\n%s", diff)
+	}
+	if _, err := fakeCloud.GetNetworkEndpointGroup(ts.NegName, negtypes.TestZone3, meta.VersionGA, klog.TODO()); err != nil {
+		t.Fatalf("step 4: expected zone3 NEG to remain on GCE after removing annotation, got err: %v", err)
 	}
 }
