@@ -22,6 +22,7 @@ import (
 	"net"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -40,7 +41,6 @@ import (
 	"k8s.io/ingress-gce/pkg/utils"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/ptr"
-	"k8s.io/utils/strings/slices"
 
 	"github.com/GoogleCloudPlatform/k8s-cloud-provider/pkg/cloud"
 	"github.com/GoogleCloudPlatform/k8s-cloud-provider/pkg/cloud/meta"
@@ -3523,5 +3523,92 @@ func TestEnsureInternalLoadBalancerIPCollectionError(t *testing.T) {
 				t.Errorf("Expected IPCollectionV6Error warning event, but got none")
 			}
 		})
+	}
+}
+
+type addressDeleteRecorder struct {
+	names []string
+}
+
+func (r *addressDeleteRecorder) hook(_ context.Context, key *meta.Key, _ *cloud.MockAddresses, _ ...cloud.Option) (bool, error) {
+	r.names = append(r.names, key.Name)
+	return false, nil
+}
+
+func TestIPv6OnlyILBDoesNotDeleteIPv4AddressOnSync(t *testing.T) {
+	t.Parallel()
+	nodeNames := []string{"test-node-1"}
+	svc := test.NewL4ILBDualStackService(8080, v1.ProtocolTCP, []v1.IPFamily{v1.IPv6Protocol}, v1.ServiceExternalTrafficPolicyTypeCluster)
+	l4 := mustSetupILBTestHandler(t, svc, nodeNames)
+
+	var deleted addressDeleteRecorder
+	l4.cloud.Compute().(*cloud.MockGCE).MockAddresses.DeleteHook = deleted.hook
+
+	res := l4.EnsureInternalLoadBalancer(nodeNames, svc)
+	if res.Error != nil {
+		t.Fatalf("EnsureInternalLoadBalancer() err = %v, want nil", res.Error)
+	}
+	ipv4AddrName := l4.GetFRName()
+	if slices.Contains(deleted.names, ipv4AddrName) {
+		t.Errorf("DeleteRegionAddress called for IPv4 address %q on initial IPv6-only ILB sync; deleted = %v", ipv4AddrName, deleted.names)
+	}
+
+	// Periodic resync with populated IPv6 annotations must also skip IPv4 address deletion.
+	svc.Annotations = res.Annotations
+	deleted.names = nil
+	res = l4.EnsureInternalLoadBalancer(nodeNames, svc)
+	if res.Error != nil {
+		t.Fatalf("resync EnsureInternalLoadBalancer() err = %v, want nil", res.Error)
+	}
+	if slices.Contains(deleted.names, ipv4AddrName) {
+		t.Errorf("DeleteRegionAddress called for IPv4 address %q on IPv6-only ILB resync; deleted = %v", ipv4AddrName, deleted.names)
+	}
+}
+
+func TestIPv6OnlyILBDeletesIPv4AddressOnTransitionAndDelete(t *testing.T) {
+	t.Parallel()
+	nodeNames := []string{"test-node-1"}
+	svc := test.NewL4ILBDualStackService(8080, v1.ProtocolTCP, []v1.IPFamily{v1.IPv4Protocol, v1.IPv6Protocol}, v1.ServiceExternalTrafficPolicyTypeCluster)
+	l4 := mustSetupILBTestHandler(t, svc, nodeNames)
+
+	res := l4.EnsureInternalLoadBalancer(nodeNames, svc)
+	if res.Error != nil {
+		t.Fatalf("initial dual-stack EnsureInternalLoadBalancer() err = %v, want nil", res.Error)
+	}
+	svc.Annotations = res.Annotations
+
+	var deleted addressDeleteRecorder
+	l4.cloud.Compute().(*cloud.MockGCE).MockAddresses.DeleteHook = deleted.hook
+	ipv4AddrName := l4.GetFRName()
+
+	// Switching from dual-stack to IPv6-only still deletes the IPv4 address while the IPv4 FR annotation is present.
+	svc.Spec.IPFamilies = []v1.IPFamily{v1.IPv6Protocol}
+	res = l4.EnsureInternalLoadBalancer(nodeNames, svc)
+	if res.Error != nil {
+		t.Fatalf("transition EnsureInternalLoadBalancer() err = %v, want nil", res.Error)
+	}
+	if !slices.Contains(deleted.names, ipv4AddrName) {
+		t.Errorf("DeleteRegionAddress not called for IPv4 address %q on dual-stack to IPv6-only transition; deleted = %v", ipv4AddrName, deleted.names)
+	}
+
+	// Subsequent IPv6-only resync after IPv4 annotations are removed skips IPv4 address deletion.
+	svc.Annotations = res.Annotations
+	deleted.names = nil
+	res = l4.EnsureInternalLoadBalancer(nodeNames, svc)
+	if res.Error != nil {
+		t.Fatalf("post-transition EnsureInternalLoadBalancer() err = %v, want nil", res.Error)
+	}
+	if slices.Contains(deleted.names, ipv4AddrName) {
+		t.Errorf("DeleteRegionAddress called for IPv4 address %q on post-transition IPv6-only resync; deleted = %v", ipv4AddrName, deleted.names)
+	}
+
+	// Service deletion deletes the IPv4 address even after IPv4 annotations have been removed.
+	deleted.names = nil
+	res = l4.EnsureInternalLoadBalancerDeleted(svc)
+	if res.Error != nil {
+		t.Fatalf("EnsureInternalLoadBalancerDeleted() err = %v, want nil", res.Error)
+	}
+	if !slices.Contains(deleted.names, ipv4AddrName) {
+		t.Errorf("DeleteRegionAddress not called for IPv4 address %q on Service deletion; deleted = %v", ipv4AddrName, deleted.names)
 	}
 }
