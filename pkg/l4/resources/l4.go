@@ -473,6 +473,11 @@ func (l4 *L4) EnsureInternalLoadBalancer(nodeNames []string, svc *corev1.Service
 	var ipv4AddressName string
 	if !l4.enableDualStack || l4utils.NeedsIPv4(l4.Service) {
 		existingIPv4FR, err = l4.getOldIPv4ForwardingRule(existingBS)
+		if err != nil {
+			result.GCEResourceInError = annotations.ForwardingRuleResource
+			result.Error = fmt.Errorf("EnsureInternalLoadBalancer error: getOldIPv4ForwardingRule returned error: %w", err)
+			return result
+		}
 		ipv4AddressToUse, ipv4AddressName, err = address.IPv4ToUse(l4.cloud, l4.recorder, l4.Service, existingIPv4FR, subnetworkURL)
 		if err != nil {
 			result.Error = fmt.Errorf("EnsureInternalLoadBalancer error: address.IPv4ToUse returned error: %w", err)
@@ -506,6 +511,11 @@ func (l4 *L4) EnsureInternalLoadBalancer(nodeNames []string, svc *corev1.Service
 	var ipv6AddressName string
 	if l4.enableDualStack && l4utils.NeedsIPv6(l4.Service) {
 		existingIPv6FR, err = l4.getOldIPv6ForwardingRule(existingBS)
+		if err != nil {
+			result.GCEResourceInError = annotations.ForwardingRuleIPv6Resource
+			result.Error = fmt.Errorf("EnsureInternalLoadBalancer error: getOldIPv6ForwardingRule returned error: %w", err)
+			return result
+		}
 
 		ipv6AddrToUse, ipv6AddressName, err = address.IPv6ToUse(l4.cloud, l4.Service, existingIPv6FR, subnetworkURL, l4.svcLogger)
 		if err != nil {
