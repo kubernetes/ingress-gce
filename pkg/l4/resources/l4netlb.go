@@ -591,7 +591,7 @@ func (l4netlb *L4NetLB) ensureIPv4MixedResources(result *L4NetLBSyncResult, node
 	var ipAddr string
 	if res.UDPFwdRule != nil {
 		result.Annotations[annotations.UDPForwardingRuleKey] = res.UDPFwdRule.Name
-		if res.TCPFwdRule.NetworkTier == cloud.NetworkTierPremium.ToGCEValue() {
+		if res.UDPFwdRule.NetworkTier == cloud.NetworkTierPremium.ToGCEValue() {
 			result.MetricsLegacyState.IsPremiumTier = true
 		}
 		ipAddr = res.UDPFwdRule.IPAddress

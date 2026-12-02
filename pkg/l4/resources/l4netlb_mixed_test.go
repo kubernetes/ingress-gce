@@ -658,3 +658,82 @@ func TestIPv6MixedAndSingleMigrationNoCoexistence(t *testing.T) {
 		})
 	}
 }
+
+func TestEnsureIPv4MixedNetworkTierMetric(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		desc             string
+		annotations      map[string]string
+		useL3            bool
+		forceTCPStandard bool
+		wantPremiumTier  bool
+	}{
+		{
+			desc:            "split mixed protocol defaults to premium tier",
+			useL3:           false,
+			wantPremiumTier: true,
+		},
+		{
+			desc:             "split mixed protocol checks UDP rule tier independently of TCP rule tier",
+			useL3:            false,
+			forceTCPStandard: true,
+			wantPremiumTier:  true,
+		},
+		{
+			desc: "split mixed protocol with standard tier annotation",
+			annotations: map[string]string{
+				annotations.NetworkTierAnnotationKey: string(cloud.NetworkTierStandard),
+			},
+			useL3:           false,
+			wantPremiumTier: false,
+		},
+		{
+			desc:            "L3 mixed protocol defaults to premium tier",
+			useL3:           true,
+			wantPremiumTier: true,
+		},
+		{
+			desc: "L3 mixed protocol with standard tier annotation",
+			annotations: map[string]string{
+				annotations.NetworkTierAnnotationKey: string(cloud.NetworkTierStandard),
+			},
+			useL3:           true,
+			wantPremiumTier: false,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			t.Parallel()
+
+			svc := &api_v1.Service{
+				ObjectMeta: meta_v1.ObjectMeta{
+					UID:         mixedprotocoltest.TestUID,
+					Name:        mixedprotocoltest.TestName,
+					Namespace:   mixedprotocoltest.TestNamespace,
+					Annotations: tc.annotations,
+				},
+				Spec: mixedprotocoltest.SpecIPv4([]int32{80}, []int32{53}),
+			}
+			l4netlb, fakeGCE := arrangeNetLB(t, mixedprotocoltest.GCEResources{}, svc, tc.useL3)
+			if tc.forceTCPStandard {
+				mockGCE := fakeGCE.Compute().(*cloud.MockGCE)
+				mockGCE.MockForwardingRules.InsertHook = func(_ context.Context, _ *meta.Key, obj *compute.ForwardingRule, _ *cloud.MockForwardingRules, _ ...cloud.Option) (bool, error) {
+					if obj.IPProtocol == "TCP" {
+						obj.NetworkTier = cloud.NetworkTierStandard.ToGCEValue()
+					}
+					return false, nil
+				}
+			}
+
+			result := l4netlb.EnsureFrontend([]string{mixedprotocoltest.TestNode}, svc, time.Now())
+			if result.Error != nil {
+				t.Fatalf("EnsureFrontend() err = %v, want nil", result.Error)
+			}
+			if result.MetricsLegacyState.IsPremiumTier != tc.wantPremiumTier {
+				t.Errorf("EnsureFrontend() IsPremiumTier = %t, want %t", result.MetricsLegacyState.IsPremiumTier, tc.wantPremiumTier)
+			}
+		})
+	}
+}
