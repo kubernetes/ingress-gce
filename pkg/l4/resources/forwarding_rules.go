@@ -53,8 +53,8 @@ const (
 )
 
 // ensureIPv4ForwardingRule creates a forwarding rule with the given name, if it does not exist. It updates the existing
-// forwarding rule if needed.
-func (l4 *L4) ensureIPv4ForwardingRule(bsLink string, options gce.ILBOptions, existingFwdRule *composite.ForwardingRule, subnetworkURL, ipToUse string) (*composite.ForwardingRule, l4utils.ResourceSyncStatus, error) {
+// forwarding rule if needed. holder holds ipToUse before the rule is created or re-created.
+func (l4 *L4) ensureIPv4ForwardingRule(bsLink string, options gce.ILBOptions, existingFwdRule *composite.ForwardingRule, subnetworkURL, ipToUse string, holder *address.Holder) (*composite.ForwardingRule, l4utils.ResourceSyncStatus, error) {
 	start := time.Now()
 
 	frName := l4.GetFRName()
@@ -65,13 +65,12 @@ func (l4 *L4) ensureIPv4ForwardingRule(bsLink string, options gce.ILBOptions, ex
 		frLogger.V(2).Info("Finished ensuring internal forwarding rule for L4 ILB Service", "timeTaken", time.Since(start))
 	}()
 
-	newFwdRule, err := l4.buildExpectedIPv4ForwardingRule(bsLink, options, subnetworkURL, ipToUse)
-	if err != nil {
-		return nil, l4utils.ResourceResync, err
-	}
-
 	if existingFwdRule != nil {
-		equal, err := forwardingrules.EqualIPv4(existingFwdRule, newFwdRule)
+		newFwdRuleBeforeHold, err := l4.buildExpectedIPv4ForwardingRule(bsLink, options, subnetworkURL, ipToUse)
+		if err != nil {
+			return nil, l4utils.ResourceResync, err
+		}
+		equal, err := forwardingrules.EqualIPv4(existingFwdRule, newFwdRuleBeforeHold)
 		if err != nil {
 			return nil, l4utils.ResourceResync, err
 		}
@@ -80,20 +79,32 @@ func (l4 *L4) ensureIPv4ForwardingRule(bsLink string, options gce.ILBOptions, ex
 			frLogger.V(2).Info("ensureIPv4ForwardingRule: Skipping update of unchanged forwarding rule")
 			return existingFwdRule, l4utils.ResourceResync, nil
 		}
-		frDiff := cmp.Diff(existingFwdRule, newFwdRule)
+		frDiff := cmp.Diff(existingFwdRule, newFwdRuleBeforeHold)
 		frLogger.V(2).Info("ensureIPv4ForwardingRule: forwarding rule changed.",
-			"existingForwardingRule", fmt.Sprintf("%+v", existingFwdRule), "newForwardingRule", fmt.Sprintf("%+v", newFwdRule), "diff", frDiff)
+			"existingForwardingRule", fmt.Sprintf("%+v", existingFwdRule), "newForwardingRule", fmt.Sprintf("%+v", newFwdRuleBeforeHold), "diff", frDiff)
 
-		patchable, filtered := forwardingrules.PatchableIPv4(existingFwdRule, newFwdRule)
-		if patchable {
+		if patchable, filtered := forwardingrules.PatchableIPv4(existingFwdRule, newFwdRuleBeforeHold); patchable {
 			if err = l4.forwardingRules.Patch(filtered); err != nil {
 				return nil, l4utils.ResourceUpdate, err
 			}
 			l4.recorder.Eventf(l4.Service, corev1.EventTypeNormal, events.SyncIngress, "ForwardingRule %s patched", existingFwdRule.Name)
-		} else {
-			if err := l4.updateForwardingRule(existingFwdRule, newFwdRule, frLogger); err != nil {
-				return nil, l4utils.ResourceUpdate, err
-			}
+			return l4.getChangedForwardingRule(frName)
+		}
+	}
+
+	// The forwarding rule is created, or deleted and re-created: hold its IP first, and
+	// build the rule with the held IP (the reservation picks it when ipToUse is empty).
+	held, err := holder.Hold()
+	if err != nil {
+		return nil, l4utils.ResourceResync, err
+	}
+	newFwdRule, err := l4.buildExpectedIPv4ForwardingRule(bsLink, options, subnetworkURL, held.IP)
+	if err != nil {
+		return nil, l4utils.ResourceResync, err
+	}
+	if existingFwdRule != nil {
+		if err := l4.updateForwardingRule(existingFwdRule, newFwdRule, frLogger); err != nil {
+			return nil, l4utils.ResourceUpdate, err
 		}
 	} else {
 		if err = l4.createFwdRule(newFwdRule, frLogger); err != nil {
@@ -101,8 +112,13 @@ func (l4 *L4) ensureIPv4ForwardingRule(bsLink string, options gce.ILBOptions, ex
 		}
 		l4.recorder.Eventf(l4.Service, corev1.EventTypeNormal, events.SyncIngress, "ForwardingRule %s created", newFwdRule.Name)
 	}
+	return l4.getChangedForwardingRule(frName)
+}
 
-	readFwdRule, err := l4.forwardingRules.Get(newFwdRule.Name)
+// getChangedForwardingRule returns the forwarding rule frName after the sync created or
+// changed it.
+func (l4 *L4) getChangedForwardingRule(frName string) (*composite.ForwardingRule, l4utils.ResourceSyncStatus, error) {
+	readFwdRule, err := l4.forwardingRules.Get(frName)
 	if err != nil {
 		return nil, l4utils.ResourceUpdate, err
 	}
