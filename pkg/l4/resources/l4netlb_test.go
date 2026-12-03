@@ -47,6 +47,7 @@ import (
 	"k8s.io/ingress-gce/pkg/composite"
 	"k8s.io/ingress-gce/pkg/firewalls"
 	"k8s.io/ingress-gce/pkg/flags"
+	"k8s.io/ingress-gce/pkg/l4/forwardingrules"
 	"k8s.io/ingress-gce/pkg/l4/healthchecks"
 	"k8s.io/ingress-gce/pkg/l4/metrics"
 	l4utils "k8s.io/ingress-gce/pkg/l4/utils"
@@ -1252,6 +1253,22 @@ func TestEnsureFrontendReservesAddressOnlyWhenRulesChange(t *testing.T) {
 			svcAnnotations: map[string]string{annotations.NetworkTierAnnotationKey: string(cloud.NetworkTierStandard)},
 			wantMutations:  1,
 		},
+		{
+			desc:          "ipv6",
+			ipFamilies:    []v1.IPFamily{v1.IPv6Protocol},
+			wantMutations: 1,
+		},
+		{
+			desc:          "ipv4 ipv6",
+			ipFamilies:    []v1.IPFamily{v1.IPv4Protocol, v1.IPv6Protocol},
+			wantMutations: 2,
+		},
+		{
+			desc:           "ipv4 ipv6 with network tier annotation",
+			ipFamilies:     []v1.IPFamily{v1.IPv4Protocol, v1.IPv6Protocol},
+			svcAnnotations: map[string]string{annotations.NetworkTierAnnotationKey: string(cloud.NetworkTierPremium)},
+			wantMutations:  2,
+		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.desc, func(t *testing.T) {
@@ -1309,6 +1326,45 @@ func TestEnsureFrontendReservesAddressOnlyWhenRulesChange(t *testing.T) {
 			assertDualStackNetLBResources(t, l4NetLB, nodeNames)
 		})
 	}
+}
+
+// mustEnsureIPv6NetLB creates the load balancer of a single protocol IPv6 NetLB Service,
+// and returns its handler and IPv6 forwarding rule.
+func mustEnsureIPv6NetLB(t *testing.T) (*L4NetLB, *composite.ForwardingRule) {
+	t.Helper()
+	nodeNames := []string{"test-node-1"}
+	svc := test.NewL4NetLBRBSDualStackService(v1.ProtocolTCP, []v1.IPFamily{v1.IPv6Protocol}, v1.ServiceExternalTrafficPolicyTypeCluster)
+	l4NetLB := mustSetupNetLBTestHandler(t, svc, nodeNames)
+	if result := l4NetLB.EnsureFrontend(nodeNames, svc, time.Now()); result.Error != nil {
+		t.Fatalf("EnsureFrontend() returned error %v, want nil", result.Error)
+	}
+	fr, err := l4NetLB.forwardingRules.Get(l4NetLB.ipv6FRName())
+	if err != nil || fr == nil {
+		t.Fatalf("forwardingRules.Get(%q) = %v, %v, want the IPv6 forwarding rule", l4NetLB.ipv6FRName(), fr, err)
+	}
+	return l4NetLB, fr
+}
+
+// mustCreateIPv6AltRule creates, from the IPv6 forwarding rule fr, the L3_DEFAULT rule that
+// a mixed protocol version of the Service leaves under the alternate name, with IP ip. It
+// returns the rule as stored.
+func mustCreateIPv6AltRule(t *testing.T, l4NetLB *L4NetLB, fr *composite.ForwardingRule, ip string) *composite.ForwardingRule {
+	t.Helper()
+	alt := *fr
+	alt.Name = l4NetLB.l3FRName()
+	alt.IPAddress = ip
+	alt.IPProtocol = forwardingrules.ProtocolL3
+	alt.AllPorts = true
+	alt.Ports = nil
+	alt.PortRange = ""
+	if err := l4NetLB.forwardingRules.Create(&alt); err != nil {
+		t.Fatalf("forwardingRules.Create(%q) returned error %v, want nil", alt.Name, err)
+	}
+	created, err := l4NetLB.forwardingRules.Get(alt.Name)
+	if err != nil || created == nil {
+		t.Fatalf("forwardingRules.Get(%q) = %v, %v, want the alternate rule", alt.Name, created, err)
+	}
+	return created
 }
 
 func mustSetupNetLBTestHandler(t *testing.T, svc *v1.Service, nodeNames []string) *L4NetLB {

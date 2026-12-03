@@ -159,6 +159,11 @@ func (l4 *L4) deleteChangedIPv6ForwardingRule(existingFwdRule *composite.Forward
 	return nil
 }
 
+// ensureIPv6ForwardingRule creates the IPv6 forwarding rule of the NetLB Service if it
+// doesn't exist, re-creates it if it changed, and deletes the rule with the alternate
+// single/mixed protocol name. The address is only reserved before a rule is created or
+// re-created, or before the alternate rule is deleted when its IP may be reused, and it
+// is released when the function returns.
 func (l4netlb *L4NetLB) ensureIPv6ForwardingRule(bsLink string) (*composite.ForwardingRule, l4utils.ResourceSyncStatus, error) {
 	start := time.Now()
 
@@ -245,8 +250,13 @@ func (l4netlb *L4NetLB) ensureIPv6ForwardingRule(bsLink string) (*composite.Forw
 		return nil, l4utils.ResourceResync, l4utils.NewUnsupportedNetworkTierErr(resourceErr, string(cloud.NetworkTierStandard))
 	}
 
-	// Only for IPv6, address reservation is not supported on Standard Tier
-	if !l4netlb.cloud.IsLegacyNetwork() && netTier == cloud.NetworkTierPremium {
+	// Addresses can't be reserved in legacy networks; there Hold returns the IP unchanged.
+	// The network tier is Premium here: Standard returned above.
+	canReserve := !l4netlb.cloud.IsLegacyNetwork()
+	holder := address.NewHolder(func() (address.HoldResult, error) {
+		if !canReserve {
+			return address.HoldResult{IP: ipv6AddrToUse}, nil
+		}
 		nm := types.NamespacedName{Namespace: l4netlb.Service.Namespace, Name: l4netlb.Service.Name}.String()
 		addrMgr := address.NewManager(l4netlb.cloud, nm, l4netlb.cloud.Region(), subnetworkURL, expectedIPv6FrName, ipv6AddressName, ipv6AddrToUse, cloud.SchemeExternal, netTier, address.IPv6Version, frLogger)
 		addrMgr.SetIPCollection(ipCollection)
@@ -256,17 +266,35 @@ func (l4netlb *L4NetLB) ensureIPv6ForwardingRule(bsLink string) (*composite.Forw
 		// If they do not match, tear down the existing resources with the wrong tier.
 		if isFromAnnotation {
 			if err := l4netlb.tearDownResourcesWithWrongNetworkTier(fwdRuleToDetermineIP, netTier, addrMgr, frLogger); err != nil {
-				return nil, l4utils.ResourceResync, err
+				return address.HoldResult{}, err
 			}
 		}
 
-		ipv6AddrToUse, _, err = addrMgr.HoldAddress()
+		heldIP, _, err := addrMgr.HoldAddress()
 		if err != nil {
-			return nil, l4utils.ResourceResync, err
+			return address.HoldResult{}, err
 		}
-		frLogger.V(2).Info("ensureIPv6ForwardingRule: reserved IP for the forwarding rule", "ip", ipv6AddrToUse)
+		frLogger.V(2).Info("ensureIPv6ForwardingRule: reserved IP for the forwarding rule", "ip", heldIP)
+		return address.HoldResult{IP: heldIP, Release: addrMgr.ReleaseAddress}, nil
+	})
+	defer func() {
+		// Release the address if it was reserved: the forwarding rule keeps the IP once
+		// created, and if it wasn't created the address must not leak.
+		if err := holder.Release(); err != nil {
+			frLogger.Error(err, "ensureIPv6ForwardingRule: failed to release address reservation, possibly causing an orphan")
+		}
+	}()
+
+	if canReserve {
 		// We delete the alt Forwarding Rule as it is not needed when switching from single to mixed and vice versa
 		if toDeleteIPv6FwdRule != nil {
+			// Without a rule under the expected name, a rule is created below, possibly with
+			// the alternate rule's IP: hold it before the alternate rule is deleted.
+			if existingIPv6FwdRule == nil {
+				if _, err := holder.Hold(); err != nil {
+					return nil, l4utils.ResourceResync, err
+				}
+			}
 			err = l4netlb.forwardingRules.Delete(toDeleteIPv6FwdRule.Name)
 			if err != nil {
 				frLogger.Error(err, "l4netlb.forwardingRules.Delete returned error for alt FR")
@@ -275,13 +303,6 @@ func (l4netlb *L4NetLB) ensureIPv6ForwardingRule(bsLink string) (*composite.Forw
 			l4netlb.recorder.Eventf(l4netlb.Service, corev1.EventTypeNormal, events.SyncIngress, "External ForwardingRule %q deleted", toDeleteIPv6FwdRule.Name)
 			toDeleteIPv6FwdRule = nil
 		}
-		defer func() {
-			// Release the address that was reserved, in all cases. If the forwarding rule was successfully created,
-			// the ephemeral IP is not needed anymore. If it was not created, the address should be released to prevent leaks.
-			if err := addrMgr.ReleaseAddress(); err != nil {
-				frLogger.Error(err, "ensureIPv6ForwardingRule: failed to release address reservation, possibly causing an orphan")
-			}
-		}()
 	} else if existingIPv6FwdRule != nil && existingIPv6FwdRule.NetworkTier != netTier.ToGCEValue() {
 		frLogger.V(2).Info("deleting forwarding rule for service due to network tier mismatch", "existingTier", existingIPv6FwdRule.NetworkTier, "expectedTier", netTier)
 		err := l4netlb.forwardingRules.Delete(existingIPv6FwdRule.Name)
@@ -290,20 +311,19 @@ func (l4netlb *L4NetLB) ensureIPv6ForwardingRule(bsLink string) (*composite.Forw
 		}
 	}
 
-	expectedIPv6FwdRule, err := l4netlb.buildExpectedIPv6ForwardingRule(bsLink, ipv6AddrToUse, subnetworkURL, ipCollection, netTier)
-	if err != nil {
-		return nil, l4utils.ResourceResync, fmt.Errorf("l4netlb.buildExpectedIPv6ForwardingRule(%s, %s, %s, %s, %v) returned error %w, want nil", bsLink, ipv6AddrToUse, subnetworkURL, ipCollection, netTier, err)
-	}
-	frLogger.V(2).Info("l4netlb.buildExpectedIPv6ForwardingRule(_,_,_,_,_) for service", "expectedIPv6FwdRule", expectedIPv6FwdRule)
-
-	if existingIPv6FwdRule != nil {
-		if existingIPv6FwdRule.NetworkTier != expectedIPv6FwdRule.NetworkTier {
-			resource := fmt.Sprintf("Forwarding rule (%v)", existingIPv6FwdRule.Name)
-			networkTierMismatchError := l4utils.NewNetworkTierErr(resource, existingIPv6FwdRule.NetworkTier, expectedIPv6FwdRule.NetworkTier)
-			return nil, l4utils.ResourceResync, networkTierMismatchError
+	build := func(ip string) (*composite.ForwardingRule, error) {
+		fr, err := l4netlb.buildExpectedIPv6ForwardingRule(bsLink, ip, subnetworkURL, ipCollection, netTier)
+		if err != nil {
+			return nil, fmt.Errorf("l4netlb.buildExpectedIPv6ForwardingRule(%s, %s, %s, %s, %v) returned error %w, want nil", bsLink, ip, subnetworkURL, ipCollection, netTier, err)
 		}
-
-		equal, err := forwardingrules.EqualIPv6(existingIPv6FwdRule, expectedIPv6FwdRule)
+		return fr, nil
+	}
+	if existingIPv6FwdRule != nil {
+		expectedBeforeHold, err := build(ipv6AddrToUse)
+		if err != nil {
+			return nil, l4utils.ResourceResync, err
+		}
+		equal, err := forwardingrules.EqualIPv6(existingIPv6FwdRule, expectedBeforeHold)
 		if err != nil {
 			return existingIPv6FwdRule, l4utils.ResourceResync, err
 		}
@@ -311,12 +331,35 @@ func (l4netlb *L4NetLB) ensureIPv6ForwardingRule(bsLink string) (*composite.Forw
 			frLogger.V(2).Info("ensureIPv6ForwardingRule: Skipping update of unchanged ipv6 forwarding rule")
 			return existingIPv6FwdRule, l4utils.ResourceResync, nil
 		}
+	}
+
+	// The forwarding rule is created, or deleted and re-created: hold its IP first, and
+	// build the rule with the held IP (the reservation picks it when ipv6AddrToUse is
+	// empty). With a network tier annotation, the reservation also tears down a rule with
+	// another network tier, which must happen before the mismatch is reported below:
+	// otherwise the rule in the old tier would never be deleted, and every sync would report
+	// the mismatch again.
+	held, err := holder.Hold()
+	if err != nil {
+		return nil, l4utils.ResourceResync, err
+	}
+	expectedIPv6FwdRule, err := build(held.IP)
+	if err != nil {
+		return nil, l4utils.ResourceResync, err
+	}
+
+	if existingIPv6FwdRule != nil {
+		if existingIPv6FwdRule.NetworkTier != expectedIPv6FwdRule.NetworkTier {
+			resource := fmt.Sprintf("Forwarding rule (%v)", existingIPv6FwdRule.Name)
+			networkTierMismatchError := l4utils.NewNetworkTierErr(resource, existingIPv6FwdRule.NetworkTier, expectedIPv6FwdRule.NetworkTier)
+			return nil, l4utils.ResourceResync, networkTierMismatchError
+		}
 		err = l4netlb.deleteChangedIPv6ForwardingRule(existingIPv6FwdRule, expectedIPv6FwdRule)
 		if err != nil {
 			return nil, l4utils.ResourceUpdate, err
 		}
 	}
-	frLogger.V(2).Info("ensureIPv6ForwardingRule: Creating/Recreating forwarding rule")
+	frLogger.V(2).Info("ensureIPv6ForwardingRule: Creating/Recreating forwarding rule", "expectedIPv6FwdRule", expectedIPv6FwdRule)
 	err = l4netlb.forwardingRules.Create(expectedIPv6FwdRule)
 	if err != nil {
 		return nil, l4utils.ResourceUpdate, err

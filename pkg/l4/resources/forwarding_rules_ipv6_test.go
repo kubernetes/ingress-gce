@@ -17,10 +17,13 @@ limitations under the License.
 package resources
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/k8s-cloud-provider/pkg/cloud"
+	"github.com/GoogleCloudPlatform/k8s-cloud-provider/pkg/cloud/filter"
 	"github.com/GoogleCloudPlatform/k8s-cloud-provider/pkg/cloud/meta"
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
@@ -283,4 +286,96 @@ func ipV6ForwardingRuleDescription(t *testing.T, namespace, name string) string 
 		t.Errorf("failed to create forwarding rule description for service %s/%s", namespace, name)
 	}
 	return description
+}
+
+// TestL4NetLBEnsureIPv6ForwardingRuleHoldsAddressToDeleteAltRule verifies that
+// ensureIPv6ForwardingRule holds the IP before it deletes the rule with the alternate
+// single/mixed protocol name, and releases it even when that deletion fails.
+func TestL4NetLBEnsureIPv6ForwardingRuleHoldsAddressToDeleteAltRule(t *testing.T) {
+	t.Parallel()
+	l4NetLB, existingFR := mustEnsureIPv6NetLB(t)
+	// Replace the rule with the alternate rule of the mixed protocol Service: the sync has
+	// to hold its IP before deleting it, to create the single protocol rule with that IP.
+	if err := l4NetLB.forwardingRules.Delete(existingFR.Name); err != nil {
+		t.Fatalf("forwardingRules.Delete(%q) returned error %v, want nil", existingFR.Name, err)
+	}
+	altFR := mustCreateIPv6AltRule(t, l4NetLB, existingFR, existingFR.IPAddress)
+	errDelete := errors.New("injected delete error")
+	assertReserved := assertForwardingRuleIPReservedOnDeleteHook(t, l4NetLB.cloud)
+	l4NetLB.cloud.Compute().(*cloud.MockGCE).MockForwardingRules.DeleteHook = func(ctx context.Context, key *meta.Key, m *cloud.MockForwardingRules, options ...cloud.Option) (bool, error) {
+		if key.Name != altFR.Name {
+			return false, nil
+		}
+		// The IP must be reserved when the rule is deleted, then the deletion fails.
+		if _, err := assertReserved(ctx, key, m, options...); err != nil {
+			return true, err
+		}
+		return true, errDelete
+	}
+
+	fr, syncStatus, err := l4NetLB.ensureIPv6ForwardingRule(existingFR.BackendService)
+	if !errors.Is(err, errDelete) {
+		t.Fatalf("ensureIPv6ForwardingRule() returned error %v, want %v", err, errDelete)
+	}
+	if fr != nil || syncStatus != l4utils.ResourceUpdate {
+		t.Errorf("ensureIPv6ForwardingRule() = %v, %v, _, want nil, %v", fr, syncStatus, l4utils.ResourceUpdate)
+	}
+	if addrs, err := l4NetLB.cloud.Compute().(*cloud.MockGCE).MockAddresses.List(t.Context(), l4NetLB.cloud.Region(), filter.None); err != nil || len(addrs) != 0 {
+		t.Errorf("MockAddresses.List() returned %d addresses (err=%v), want the reserved address released", len(addrs), err)
+	}
+}
+
+// TestL4NetLBEnsureIPv6ForwardingRuleDeletesAltRuleWithoutReservation verifies that the
+// rule with the alternate single/mixed protocol name is deleted without reserving the
+// address when the rule under the expected name is up to date: its IP isn't reused.
+func TestL4NetLBEnsureIPv6ForwardingRuleDeletesAltRuleWithoutReservation(t *testing.T) {
+	t.Parallel()
+	l4NetLB, existingFR := mustEnsureIPv6NetLB(t)
+	altFR := mustCreateIPv6AltRule(t, l4NetLB, existingFR, "2001:db8::99/96")
+	am := trackAddressMutations(l4NetLB.cloud)
+
+	fr, _, err := l4NetLB.ensureIPv6ForwardingRule(existingFR.BackendService)
+	if err != nil {
+		t.Fatalf("ensureIPv6ForwardingRule() returned error %v, want nil", err)
+	}
+	if inserts, deletes := am.counts(); inserts != 0 || deletes != 0 {
+		t.Errorf("ensureIPv6ForwardingRule() made %d address inserts and %d address deletes, want 0 and 0", inserts, deletes)
+	}
+	if got, err := l4NetLB.forwardingRules.Get(altFR.Name); err != nil || got != nil {
+		t.Errorf("forwardingRules.Get(%q) = %v, %v, want the alternate rule deleted", altFR.Name, got, err)
+	}
+	if diff := cmp.Diff(existingFR, fr); diff != "" {
+		t.Errorf("ensureIPv6ForwardingRule() returned a rule other than the existing one (-want +got):\n%s", diff)
+	}
+}
+
+// TestL4NetLBEnsureIPv6ForwardingRuleKeepsAltRuleWhenReservationFails verifies that the
+// rule with the alternate single/mixed protocol name is kept when its IP can't be held,
+// and that the sync then reports no update.
+func TestL4NetLBEnsureIPv6ForwardingRuleKeepsAltRuleWhenReservationFails(t *testing.T) {
+	t.Parallel()
+	l4NetLB, existingFR := mustEnsureIPv6NetLB(t)
+	if err := l4NetLB.forwardingRules.Delete(existingFR.Name); err != nil {
+		t.Fatalf("forwardingRules.Delete(%q) returned error %v, want nil", existingFR.Name, err)
+	}
+	altFR := mustCreateIPv6AltRule(t, l4NetLB, existingFR, existingFR.IPAddress)
+	errInsert := errors.New("injected address insert error")
+	l4NetLB.cloud.Compute().(*cloud.MockGCE).MockAddresses.InsertHook = func(context.Context, *meta.Key, *compute.Address, *cloud.MockAddresses, ...cloud.Option) (bool, error) {
+		return true, errInsert
+	}
+
+	fr, syncStatus, err := l4NetLB.ensureIPv6ForwardingRule(existingFR.BackendService)
+	if !errors.Is(err, errInsert) {
+		t.Fatalf("ensureIPv6ForwardingRule() returned error %v, want %v", err, errInsert)
+	}
+	if fr != nil || syncStatus != l4utils.ResourceResync {
+		t.Errorf("ensureIPv6ForwardingRule() = %v, %v, _, want nil, %v", fr, syncStatus, l4utils.ResourceResync)
+	}
+	got, err := l4NetLB.forwardingRules.Get(altFR.Name)
+	if err != nil {
+		t.Fatalf("forwardingRules.Get(%q) returned error %v, want nil", altFR.Name, err)
+	}
+	if diff := cmp.Diff(altFR, got); diff != "" {
+		t.Errorf("alternate rule changed by the failed sync (-before +after):\n%s", diff)
+	}
 }
