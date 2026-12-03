@@ -18,6 +18,7 @@ package syncers
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -950,6 +951,9 @@ func (s *transactionSyncer) operationInternal(operation transactionOp, negLocati
 // it returns an error-state error if NEG API error is due to bad endpoint batch request
 // otherwise, it returns the error unmodified
 func checkEndpointBatchErr(err error, operation transactionOp) error {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return err
+	}
 	var gerr *googleapi.Error
 	if !errors.As(err, &gerr) {
 		return fmt.Errorf("%w: %v", negtypes.ErrInvalidAPIResponse, err)
