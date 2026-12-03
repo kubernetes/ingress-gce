@@ -39,10 +39,12 @@ type ForwardingRuleDeleter interface {
 	Delete(name string) error
 }
 
-// HoldResult is the result of HoldExternalIPv4.
+// HoldResult is the result of reserving an address: of HoldExternalIPv4, of the hold
+// function of a Holder, and of Holder.Hold.
 type HoldResult struct {
-	// IP is the held IP: HoldConfig.IP, or the IP that the reservation picked when it was
-	// empty. In legacy networks, where nothing is reserved, it is HoldConfig.IP unchanged.
+	// IP is the held IP. For HoldExternalIPv4 it is HoldConfig.IP, or the IP that the
+	// reservation picked when it was empty; in legacy networks, where nothing is reserved,
+	// it is HoldConfig.IP unchanged.
 	IP string
 	// Managed is IPAddrManaged when the controller's address reserves the IP,
 	// IPAddrUnmanaged when the user's does (or the single protocol rule of the Service
@@ -50,7 +52,9 @@ type HoldResult struct {
 	Managed IPAddressType
 	// Release deletes the controller's address unless a user address reserves the IP.
 	// It never deletes the user's address, and does nothing in legacy networks.
-	// HoldExternalIPv4 always returns a non-nil Release.
+	// HoldExternalIPv4 always returns a non-nil Release. The hold function of a Holder
+	// may return a nil Release when there is nothing to release; Holder.Hold always
+	// returns a nil Release, because only Holder.Release releases.
 	Release func() error
 }
 

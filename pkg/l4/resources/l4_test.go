@@ -18,21 +18,26 @@ limitations under the License.
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"reflect"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
 	"google.golang.org/api/compute/v1"
 	ga "google.golang.org/api/compute/v1"
+	"google.golang.org/api/googleapi"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	l4lbconfigv1 "k8s.io/ingress-gce/pkg/apis/l4lbconfig/v1"
 	"k8s.io/ingress-gce/pkg/firewalls"
 	"k8s.io/ingress-gce/pkg/flags"
+	"k8s.io/ingress-gce/pkg/l4/address"
 	"k8s.io/ingress-gce/pkg/l4/annotations"
 	"k8s.io/ingress-gce/pkg/l4/backends"
 	"k8s.io/ingress-gce/pkg/l4/healthchecks"
@@ -43,6 +48,7 @@ import (
 	"k8s.io/utils/strings/slices"
 
 	"github.com/GoogleCloudPlatform/k8s-cloud-provider/pkg/cloud"
+	"github.com/GoogleCloudPlatform/k8s-cloud-provider/pkg/cloud/filter"
 	"github.com/GoogleCloudPlatform/k8s-cloud-provider/pkg/cloud/meta"
 	"github.com/GoogleCloudPlatform/k8s-cloud-provider/pkg/cloud/mock"
 	v1 "k8s.io/api/core/v1"
@@ -2771,6 +2777,285 @@ func TestDisableILBIngressFirewall(t *testing.T) {
 	if err != nil {
 		t.Errorf("verifyFirewallNotExists(_, %s) for IPv6 ILB firewall returned error %v, want nil", ipv6firewallName, err)
 	}
+}
+
+// TestEnsureInternalLoadBalancerReservesAddressOnlyWhenRulesChange verifies that the ILB
+// addresses are only reserved (and released) by syncs that create a forwarding rule or
+// delete one to re-create it, and that the IP is reserved whenever a rule is deleted.
+func TestEnsureInternalLoadBalancerReservesAddressOnlyWhenRulesChange(t *testing.T) {
+	t.Parallel()
+	nodeNames := []string{"test-node-1"}
+
+	testCases := []struct {
+		desc       string
+		ipFamilies []v1.IPFamily
+		// wantMutations is the number of address inserts and of address deletes when the
+		// rules are created or re-created: one reservation and release per IP family.
+		wantMutations int
+		// globalAccessMutations is the number of address inserts and of address deletes
+		// when global access is enabled: the IPv4 rule is patched, the IPv6 rule re-created.
+		globalAccessMutations int
+	}{
+		{desc: "ipv4", ipFamilies: []v1.IPFamily{v1.IPv4Protocol}, wantMutations: 1, globalAccessMutations: 0},
+		{desc: "ipv6", ipFamilies: []v1.IPFamily{v1.IPv6Protocol}, wantMutations: 1, globalAccessMutations: 1},
+		{desc: "ipv4 ipv6", ipFamilies: []v1.IPFamily{v1.IPv4Protocol, v1.IPv6Protocol}, wantMutations: 2, globalAccessMutations: 1},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			t.Parallel()
+
+			svc := test.NewL4ILBDualStackService(8080, v1.ProtocolTCP, tc.ipFamilies, v1.ServiceExternalTrafficPolicyTypeCluster)
+			l4 := mustSetupILBTestHandler(t, svc, nodeNames)
+			am := trackAddressMutations(l4.cloud)
+			l4.cloud.Compute().(*cloud.MockGCE).MockForwardingRules.DeleteHook = assertForwardingRuleIPReservedOnDeleteHook(t, l4.cloud)
+
+			ensure := func(step string, wantMutations int) *L4ILBSyncResult {
+				t.Helper()
+				am.reset()
+				result := l4.EnsureInternalLoadBalancer(nodeNames, svc)
+				if result.Error != nil {
+					t.Fatalf("EnsureInternalLoadBalancer() on %s returned error %v, want nil", step, result.Error)
+				}
+				if inserts, deletes := am.counts(); inserts != wantMutations || deletes != wantMutations {
+					t.Errorf("EnsureInternalLoadBalancer() on %s made %d address inserts and %d address deletes, want %d and %d", step, inserts, deletes, wantMutations, wantMutations)
+				}
+				svc.Annotations = result.Annotations
+				assertDualStackILBResources(t, l4, nodeNames)
+				return result
+			}
+
+			ipsAfterCreate := ensure("create", tc.wantMutations).Status.Ingress
+			// The status reports the IPs of the created rules, the ones the reservation picked.
+			var ruleIPs []v1.LoadBalancerIngress
+			for _, family := range tc.ipFamilies {
+				frName := l4.GetFRName()
+				if family == v1.IPv6Protocol {
+					frName = l4.getIPv6FRName()
+				}
+				fr, err := l4.forwardingRules.Get(frName)
+				if err != nil || fr == nil {
+					t.Fatalf("forwardingRules.Get(%q) = %v, %v, want the created rule", frName, fr, err)
+				}
+				ruleIPs = append(ruleIPs, v1.LoadBalancerIngress{IP: strings.Split(fr.IPAddress, "/")[0]})
+			}
+			if !sameIngressIPs(ruleIPs, ipsAfterCreate) {
+				t.Errorf("EnsureInternalLoadBalancer() on create reported the IPs %v, want the IPs of the rules %v", ipsAfterCreate, ruleIPs)
+			}
+			if result := ensure("resync", 0); result.ResourceUpdates.WereAnyResourcesModified() {
+				t.Errorf("EnsureInternalLoadBalancer() on resync modified resources: %v, want none", result.ResourceUpdates.String())
+			}
+			svc.Annotations[gce.ServiceAnnotationILBAllowGlobalAccess] = "true"
+			if result := ensure("global access change", tc.globalAccessMutations); !result.ResourceUpdates.WereAnyResourcesModified() {
+				t.Errorf("EnsureInternalLoadBalancer() on global access change modified no resources, want forwarding rule update")
+			}
+			for _, family := range tc.ipFamilies {
+				frName := l4.GetFRName()
+				if family == v1.IPv6Protocol {
+					frName = l4.getIPv6FRName()
+				}
+				fr, err := l4.forwardingRules.Get(frName)
+				if err != nil || fr == nil || !fr.AllowGlobalAccess {
+					t.Errorf("forwardingRules.Get(%q) = %v, %v, want AllowGlobalAccess = true", frName, fr, err)
+				}
+			}
+			svc.Spec.Ports[0].Port = 8081
+			ensure("ports change", tc.wantMutations)
+			svc.Spec.Ports[0].Protocol = v1.ProtocolUDP
+			result := ensure("protocol change", tc.wantMutations)
+
+			if !sameIngressIPs(ipsAfterCreate, result.Status.Ingress) {
+				t.Errorf("EnsureInternalLoadBalancer() changed the LoadBalancer IPs from %v to %v", ipsAfterCreate, result.Status.Ingress)
+			}
+		})
+	}
+}
+
+// TestEnsureInternalLoadBalancerKeepsRulesWhenReservationFails verifies that a sync that
+// has to re-create the forwarding rules leaves them in place when their IPs can't be
+// reserved, and doesn't leave an address behind.
+func TestEnsureInternalLoadBalancerKeepsRulesWhenReservationFails(t *testing.T) {
+	t.Parallel()
+	nodeNames := []string{"test-node-1"}
+	changePorts := func(svc *v1.Service) { svc.Spec.Ports[0].Port = 8081 }
+	changeProtocol := func(svc *v1.Service) { svc.Spec.Ports[0].Protocol = v1.ProtocolUDP }
+
+	testCases := []struct {
+		desc   string
+		change func(svc *v1.Service)
+		// ipv4Fails is whether the reservation of the IPv4 address fails too; the one of
+		// the IPv6 address always fails.
+		ipv4Fails bool
+		// wantResource is the resource in error. ensureDualStackResources ensures both
+		// families and reports the last error, while a protocol change stops at the first
+		// failed reservation.
+		wantResource string
+	}{
+		{
+			desc:         "ports change, both reservations fail",
+			change:       changePorts,
+			ipv4Fails:    true,
+			wantResource: annotations.ForwardingRuleIPv6Resource,
+		},
+		{
+			desc:         "protocol change, both reservations fail",
+			change:       changeProtocol,
+			ipv4Fails:    true,
+			wantResource: annotations.ForwardingRuleResource,
+		},
+		{
+			// Both IPs are held before either rule is deleted: the IPv4 rule must be kept
+			// although its IP could be reserved.
+			desc:         "protocol change, only the IPv6 reservation fails",
+			change:       changeProtocol,
+			ipv4Fails:    false,
+			wantResource: annotations.ForwardingRuleIPv6Resource,
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			t.Parallel()
+			svc := test.NewL4ILBDualStackService(8080, v1.ProtocolTCP, []v1.IPFamily{v1.IPv4Protocol, v1.IPv6Protocol}, v1.ServiceExternalTrafficPolicyTypeCluster)
+			l4 := mustSetupILBTestHandler(t, svc, nodeNames)
+			result := l4.EnsureInternalLoadBalancer(nodeNames, svc)
+			if result.Error != nil {
+				t.Fatalf("EnsureInternalLoadBalancer() on create returned error %v, want nil", result.Error)
+			}
+			svc.Annotations = result.Annotations
+			var wantRules []*composite.ForwardingRule
+			for _, name := range []string{l4.GetFRName(), l4.getIPv6FRName()} {
+				fr, err := l4.forwardingRules.Get(name)
+				if err != nil || fr == nil {
+					t.Fatalf("forwardingRules.Get(%q) = %v, %v, want the rule created", name, fr, err)
+				}
+				wantRules = append(wantRules, fr)
+			}
+
+			errInsert := &googleapi.Error{Code: http.StatusInternalServerError, Message: "injected address insert error"}
+			mockGCE := l4.cloud.Compute().(*cloud.MockGCE)
+			mockGCE.MockAddresses.InsertHook = func(ctx context.Context, key *meta.Key, obj *ga.Address, m *cloud.MockAddresses, options ...cloud.Option) (bool, error) {
+				if tc.ipv4Fails || strings.Contains(obj.Address, ":") {
+					return true, errInsert
+				}
+				return mock.InsertAddressHook(ctx, key, obj, m, options...)
+			}
+			tc.change(svc)
+			result = l4.EnsureInternalLoadBalancer(nodeNames, svc)
+
+			if !errors.Is(result.Error, errInsert) {
+				t.Errorf("EnsureInternalLoadBalancer() returned error %v, want %v", result.Error, errInsert)
+			}
+			if result.GCEResourceInError != tc.wantResource {
+				t.Errorf("EnsureInternalLoadBalancer() returned resource in error %q, want %q", result.GCEResourceInError, tc.wantResource)
+			}
+			for _, want := range wantRules {
+				got, err := l4.forwardingRules.Get(want.Name)
+				if err != nil {
+					t.Errorf("forwardingRules.Get(%q) returned error %v, want nil", want.Name, err)
+					continue
+				}
+				if diff := cmp.Diff(want, got); diff != "" {
+					t.Errorf("forwarding rule %q changed (-want +got):\n%s", want.Name, diff)
+				}
+			}
+			if addrs, err := mockGCE.MockAddresses.List(t.Context(), l4.cloud.Region(), filter.None); err != nil || len(addrs) != 0 {
+				t.Errorf("addresses after the sync = %v, %v, want none", addrs, err)
+			}
+		})
+	}
+}
+
+// addressMutations counts the calls that change addresses in a fake cloud:
+// inserts, and deletes of addresses that exist. Deletes of addresses that
+// don't exist (e.g. the cleanup of IPv4 resources of an IPv6 only Service)
+// don't change anything and are not counted.
+type addressMutations struct {
+	inserts atomic.Int32
+	deletes atomic.Int32
+}
+
+// trackAddressMutations installs hooks on the fake cloud that count address mutations.
+// Inserts keep assigning IPs the same way getFakeGCECloud does.
+func trackAddressMutations(fakeGCE *gce.Cloud) *addressMutations {
+	am := &addressMutations{}
+	mockGCE := fakeGCE.Compute().(*cloud.MockGCE)
+	mockGCE.MockAddresses.InsertHook = func(ctx context.Context, key *meta.Key, obj *ga.Address, m *cloud.MockAddresses, options ...cloud.Option) (bool, error) {
+		am.inserts.Add(1)
+		return mock.InsertAddressHook(ctx, key, obj, m, options...)
+	}
+	mockGCE.MockAddresses.DeleteHook = func(ctx context.Context, key *meta.Key, m *cloud.MockAddresses, options ...cloud.Option) (bool, error) {
+		m.Lock.Lock()
+		_, exists := m.Objects[*key]
+		m.Lock.Unlock()
+		if exists {
+			am.deletes.Add(1)
+		}
+		return false, nil
+	}
+	return am
+}
+
+func (am *addressMutations) reset() {
+	am.inserts.Store(0)
+	am.deletes.Store(0)
+}
+
+func (am *addressMutations) counts() (inserts, deletes int) {
+	return int(am.inserts.Load()), int(am.deletes.Load())
+}
+
+// assertForwardingRuleIPReservedOnDeleteHook returns a forwarding rules DeleteHook that
+// fails the test when a forwarding rule is deleted while its IP is not reserved by an
+// address, for both IPv4 and IPv6 rules.
+func assertForwardingRuleIPReservedOnDeleteHook(t *testing.T, fakeGCE *gce.Cloud) func(ctx context.Context, key *meta.Key, m *cloud.MockForwardingRules, options ...cloud.Option) (bool, error) {
+	return func(ctx context.Context, key *meta.Key, m *cloud.MockForwardingRules, _ ...cloud.Option) (bool, error) {
+		fr, err := m.Get(ctx, key)
+		if utils.IsNotFoundError(err) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		// IPv6 forwarding rules store the address in CIDR form.
+		frIP := net.ParseIP(strings.Split(fr.IPAddress, "/")[0])
+		if frIP == nil {
+			t.Errorf("forwarding rule %s is deleted with unparsable IP %q", fr.Name, fr.IPAddress)
+			return false, nil
+		}
+		addrs, err := fakeGCE.Compute().(*cloud.MockGCE).MockAddresses.List(ctx, fakeGCE.Region(), filter.None)
+		if err != nil {
+			return false, err
+		}
+		for _, addr := range addrs {
+			if addrIP := net.ParseIP(addr.Address); addrIP != nil && addrIP.Equal(frIP) {
+				return false, nil
+			}
+		}
+		t.Errorf("forwarding rule %s is deleted while its IP %s is not reserved", fr.Name, fr.IPAddress)
+		return false, nil
+	}
+}
+
+// sameIngressIPs reports whether the two LoadBalancer statuses list the same IPs,
+// regardless of the notation used for IPv6 addresses.
+func sameIngressIPs(want, got []v1.LoadBalancerIngress) bool {
+	if len(want) != len(got) {
+		return false
+	}
+	for i := range want {
+		wantIP, gotIP := net.ParseIP(want[i].IP), net.ParseIP(got[i].IP)
+		if wantIP == nil || gotIP == nil || !wantIP.Equal(gotIP) {
+			return false
+		}
+	}
+	return true
+}
+
+// unreservedHolder returns a Holder whose Hold returns ip without reserving an address,
+// for tests that call the ensure functions directly.
+func unreservedHolder(ip string) *address.Holder {
+	return address.NewHolder(func() (address.HoldResult, error) {
+		return address.HoldResult{IP: ip}, nil
+	})
 }
 
 func mustSetupILBTestHandler(t *testing.T, svc *v1.Service, nodeNames []string) *L4 {
