@@ -229,36 +229,56 @@ func (l4netlb *L4NetLB) ensureIPv4ForwardingRule(bsLink string) (*composite.Forw
 		return nil, address.IPAddrUndefined, l4utils.ResourceResync, err
 	}
 
-	addrHandle, err := address.HoldExternalIPv4(address.HoldConfig{
-		Cloud:                 l4netlb.cloud,
-		Logger:                l4netlb.svcLogger,
-		Service:               l4netlb.Service,
-		IP:                    ipToUse,
-		AddressName:           ipv4AddressName,
-		ExistingRules:         existingRules,
-		ForwardingRuleDeleter: l4netlb.forwardingRules,
-	})
-	if err != nil {
-		frLogger.Error(err, "address.HoldExternalIPv4 returned error")
-		return nil, address.IPAddrUndefined, l4utils.ResourceResync, err
-	}
+	// The address is only reserved when a forwarding rule is created, changed, or deleted
+	// while the sync uses its IP again, and released when this function returns (see
+	// address.Holder). A sync that leaves the rules in place doesn't reserve or release it.
+	holder := l4netlb.newIPv4AddressHolder(ipToUse, ipv4AddressName, existingRules)
 	defer func() {
-		err = addrHandle.Release()
-		if err != nil {
-			frLogger.Error(err, "addrHandle.Release returned error")
+		if err := holder.Release(); err != nil {
+			frLogger.Error(err, "failed to release address reservation, possibly causing an orphan")
 		}
 	}()
 
 	// Leaving this without feature flag, so after rollback
 	// forwarding rules will be cleaned up
-	if err := l4netlb.mixedManager.DeleteExistingIPv4(rules); err != nil {
-		frLogger.Error(err, "l4netlb.mixedManager.DeleteExistingIPv4 returned an error")
-		return nil, address.IPAddrUndefined, l4utils.ResourceResync, err
+	if rules.TCP != nil || rules.UDP != nil || rules.L3 != nil {
+		// The single protocol rule takes over the IP of the mixed protocol rules: hold it first.
+		if _, err := holder.Hold(); err != nil {
+			return nil, address.IPAddrUndefined, l4utils.ResourceResync, err
+		}
+		if err := l4netlb.mixedManager.DeleteExistingIPv4(rules); err != nil {
+			frLogger.Error(err, "l4netlb.mixedManager.DeleteExistingIPv4 returned an error")
+			return nil, address.IPAddrUndefined, l4utils.ResourceResync, err
+		}
 	}
 
 	existingFwdRule := rules.Legacy
-	isIPManaged := addrHandle.Managed
-	newFwdRule, err := l4netlb.buildExpectedIPv4ForwardingRule(bsLink, addrHandle.IP)
+	if existingFwdRule != nil {
+		newFwdRuleBeforeHold, err := l4netlb.buildExpectedIPv4ForwardingRule(bsLink, ipToUse)
+		if err != nil {
+			return nil, address.IPAddrUndefined, l4utils.ResourceResync, err
+		}
+		equal, err := forwardingrules.EqualIPv4(existingFwdRule, newFwdRuleBeforeHold)
+		if err != nil {
+			return existingFwdRule, address.IPAddrUndefined, l4utils.ResourceResync, err
+		}
+		if equal {
+			// nothing to do
+			frLogger.V(2).Info("ensureIPv4ForwardingRule: Skipping update of unchanged forwarding rule")
+			return existingFwdRule, l4netlb.ipv4Management(holder, ipv4AddressName), l4utils.ResourceResync, nil
+		}
+	}
+
+	// The forwarding rule is created or changed: hold its IP first, and build the rule with
+	// the held IP (the reservation picks it when ipToUse is empty). With a network tier
+	// annotation, the reservation also tears down a rule with another network tier, which
+	// must happen before the mismatch is reported below: otherwise the rule in the old tier
+	// would never be deleted, and every sync would report the mismatch again.
+	held, err := holder.Hold()
+	if err != nil {
+		return nil, address.IPAddrUndefined, l4utils.ResourceResync, err
+	}
+	newFwdRule, err := l4netlb.buildExpectedIPv4ForwardingRule(bsLink, held.IP)
 	if err != nil {
 		return nil, address.IPAddrUndefined, l4utils.ResourceResync, err
 	}
@@ -268,15 +288,6 @@ func (l4netlb *L4NetLB) ensureIPv4ForwardingRule(bsLink string) (*composite.Forw
 			resource := fmt.Sprintf("Forwarding rule (%v)", frName)
 			networkTierMismatchError := l4utils.NewNetworkTierErr(resource, existingFwdRule.NetworkTier, newFwdRule.NetworkTier)
 			return nil, address.IPAddrUndefined, l4utils.ResourceUpdate, networkTierMismatchError
-		}
-		equal, err := forwardingrules.EqualIPv4(existingFwdRule, newFwdRule)
-		if err != nil {
-			return existingFwdRule, address.IPAddrUndefined, l4utils.ResourceResync, err
-		}
-		if equal {
-			// nothing to do
-			frLogger.V(2).Info("ensureIPv4ForwardingRule: Skipping update of unchanged forwarding rule")
-			return existingFwdRule, isIPManaged, l4utils.ResourceResync, nil
 		}
 		frDiff := cmp.Diff(existingFwdRule, newFwdRule)
 		frLogger.V(2).Info("ensureIPv4ForwardingRule: forwarding rule changed.",
@@ -307,7 +318,40 @@ func (l4netlb *L4NetLB) ensureIPv4ForwardingRule(bsLink string) (*composite.Forw
 	if createdFr == nil {
 		return nil, address.IPAddrUndefined, l4utils.ResourceUpdate, fmt.Errorf("forwarding rule %s not found", newFwdRule.Name)
 	}
-	return createdFr, isIPManaged, l4utils.ResourceUpdate, err
+	return createdFr, held.Managed, l4utils.ResourceUpdate, err
+}
+
+// ipv4Management reports whether the controller manages the IPv4 address of the
+// Service: as observed by holder if it was held, else inferred from the Service spec
+// and addressName (as returned by ExternalIPv4ToUse). Addresses can't be reserved in
+// legacy networks, so there it is unknown.
+func (l4netlb *L4NetLB) ipv4Management(holder *address.Holder, addressName string) address.IPAddressType {
+	if res, held := holder.Held(); held {
+		return res.Managed
+	}
+	if l4netlb.cloud.IsLegacyNetwork() {
+		return address.IPAddrUndefined
+	}
+	return address.IPv4ManagementTypeFromSpec(l4netlb.Service, addressName)
+}
+
+// newIPv4AddressHolder returns the Holder that reserves ip (as returned by
+// ExternalIPv4ToUse) for the IPv4 forwarding rules of the Service with
+// HoldExternalIPv4, through the user's static address addressName when it is set.
+// existingRules are the IPv4 forwarding rules of the Service: with a network tier
+// annotation, the ones in another network tier are deleted first.
+func (l4netlb *L4NetLB) newIPv4AddressHolder(ip, addressName string, existingRules []*composite.ForwardingRule) *address.Holder {
+	return address.NewHolder(func() (address.HoldResult, error) {
+		return address.HoldExternalIPv4(address.HoldConfig{
+			Cloud:                 l4netlb.cloud,
+			Logger:                l4netlb.svcLogger,
+			Service:               l4netlb.Service,
+			IP:                    ip,
+			AddressName:           addressName,
+			ExistingRules:         existingRules,
+			ForwardingRuleDeleter: l4netlb.forwardingRules,
+		})
+	})
 }
 
 // buildExpectedIPv4ForwardingRule returns the single protocol IPv4 forwarding rule of

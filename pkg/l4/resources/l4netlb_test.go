@@ -18,6 +18,7 @@ package resources
 import (
 	"context"
 	"fmt"
+	"maps"
 	"reflect"
 	"regexp"
 	"strings"
@@ -1221,6 +1222,91 @@ func TestIPv6OnlyNetLBStaticIPAnnotation(t *testing.T) {
 					t.Errorf("Reserved address should exist after service deletion. Got addr: %v, err: %v", cloudAddr, err)
 				}
 			}
+		})
+	}
+}
+
+// TestEnsureFrontendReservesAddressOnlyWhenRulesChange verifies that syncing an unchanged
+// NetLB Service doesn't reserve (and release) its addresses, while creating the load
+// balancer and re-creating a forwarding rule still do.
+func TestEnsureFrontendReservesAddressOnlyWhenRulesChange(t *testing.T) {
+	t.Parallel()
+	nodeNames := []string{"test-node-1"}
+
+	testCases := []struct {
+		desc           string
+		ipFamilies     []v1.IPFamily
+		svcAnnotations map[string]string
+		// wantMutations is the number of address inserts, and of deletes, when the
+		// forwarding rules are created or changed: one reservation per IP family.
+		wantMutations int
+	}{
+		{
+			desc:          "ipv4",
+			ipFamilies:    []v1.IPFamily{v1.IPv4Protocol},
+			wantMutations: 1,
+		},
+		{
+			desc:           "ipv4 with network tier annotation",
+			ipFamilies:     []v1.IPFamily{v1.IPv4Protocol},
+			svcAnnotations: map[string]string{annotations.NetworkTierAnnotationKey: string(cloud.NetworkTierStandard)},
+			wantMutations:  1,
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			t.Parallel()
+
+			svc := test.NewL4NetLBRBSDualStackService(v1.ProtocolTCP, tc.ipFamilies, v1.ServiceExternalTrafficPolicyTypeCluster)
+			maps.Copy(svc.Annotations, tc.svcAnnotations)
+			l4NetLB := mustSetupNetLBTestHandler(t, svc, nodeNames)
+			am := trackAddressMutations(l4NetLB.cloud)
+			l4NetLB.cloud.Compute().(*cloud.MockGCE).MockForwardingRules.DeleteHook = assertForwardingRuleIPReservedOnDeleteHook(t, l4NetLB.cloud)
+
+			// Creating the load balancer reserves the address(es) to pick the IP.
+			result := l4NetLB.EnsureFrontend(nodeNames, svc, time.Now())
+			if result.Error != nil {
+				t.Fatalf("EnsureFrontend() on create returned error %v, want nil", result.Error)
+			}
+			if inserts, deletes := am.counts(); inserts != tc.wantMutations || deletes != tc.wantMutations {
+				t.Errorf("EnsureFrontend() on create made %d address inserts and %d address deletes, want %d and %d", inserts, deletes, tc.wantMutations, tc.wantMutations)
+			}
+			maps.Copy(svc.Annotations, result.Annotations)
+			assertDualStackNetLBResources(t, l4NetLB, nodeNames)
+			ipsAfterCreate := result.Status.Ingress
+
+			// Syncing the unchanged Service must not touch addresses at all.
+			am.reset()
+			result = l4NetLB.EnsureFrontend(nodeNames, svc, time.Now())
+			if result.Error != nil {
+				t.Fatalf("EnsureFrontend() on resync returned error %v, want nil", result.Error)
+			}
+			if result.GCEResourceUpdate.WereAnyResourcesModified() {
+				t.Errorf("EnsureFrontend() on resync modified resources: %v, want none", result.GCEResourceUpdate.String())
+			}
+			if inserts, deletes := am.counts(); inserts != 0 || deletes != 0 {
+				t.Errorf("EnsureFrontend() on resync made %d address inserts and %d address deletes, want 0 and 0", inserts, deletes)
+			}
+			if !sameIngressIPs(ipsAfterCreate, result.Status.Ingress) {
+				t.Errorf("EnsureFrontend() on resync changed the LoadBalancer IPs from %v to %v", ipsAfterCreate, result.Status.Ingress)
+			}
+			assertDualStackNetLBResources(t, l4NetLB, nodeNames)
+
+			// Changing the ports re-creates the forwarding rule(s); the IP must be reserved meanwhile.
+			am.reset()
+			svc.Spec.Ports[0].Port = 8081
+			result = l4NetLB.EnsureFrontend(nodeNames, svc, time.Now())
+			if result.Error != nil {
+				t.Fatalf("EnsureFrontend() on update returned error %v, want nil", result.Error)
+			}
+			if inserts, deletes := am.counts(); inserts != tc.wantMutations || deletes != tc.wantMutations {
+				t.Errorf("EnsureFrontend() on update made %d address inserts and %d address deletes, want %d and %d", inserts, deletes, tc.wantMutations, tc.wantMutations)
+			}
+			if !sameIngressIPs(ipsAfterCreate, result.Status.Ingress) {
+				t.Errorf("EnsureFrontend() on update changed the LoadBalancer IPs from %v to %v", ipsAfterCreate, result.Status.Ingress)
+			}
+			maps.Copy(svc.Annotations, result.Annotations)
+			assertDualStackNetLBResources(t, l4NetLB, nodeNames)
 		})
 	}
 }

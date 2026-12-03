@@ -290,6 +290,42 @@ func TestHoldExternalIPv4(t *testing.T) {
 	}
 }
 
+func TestIPv4ManagementTypeFromSpec(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		desc        string
+		svc         *api_v1.Service
+		addressName string
+		want        address.IPAddressType
+	}{
+		{
+			desc: "no address requested",
+			svc:  &api_v1.Service{},
+			want: address.IPAddrManaged,
+		},
+		{
+			desc:        "static address from annotation",
+			svc:         &api_v1.Service{},
+			addressName: reservedIPv4Name,
+			want:        address.IPAddrUnmanaged,
+		},
+		{
+			desc: "static address from spec",
+			svc:  &api_v1.Service{Spec: api_v1.ServiceSpec{LoadBalancerIP: reservedIPv4}},
+			want: address.IPAddrUnmanaged,
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			t.Parallel()
+			if got := address.IPv4ManagementTypeFromSpec(tc.svc, tc.addressName); got != tc.want {
+				t.Errorf("address.IPv4ManagementTypeFromSpec(_, %q) = %v, want %v", tc.addressName, got, tc.want)
+			}
+		})
+	}
+}
+
 func arrange(t *testing.T, existingRules []*composite.ForwardingRule, service *api_v1.Service) address.HoldConfig {
 	t.Helper()
 

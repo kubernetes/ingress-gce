@@ -58,6 +58,20 @@ type HoldResult struct {
 	Release func() error
 }
 
+// IPv4ManagementTypeFromSpec reports whether the IPv4 address of the Service is managed by
+// the controller (IPAddrManaged) or brought by the user (IPAddrUnmanaged), judging from
+// the Service spec only: a static address in the annotation (addressName, as returned by
+// ExternalIPv4ToUse) or .Spec.LoadBalancerIP means brought by the user. Unlike
+// Manager.HoldAddress it calls no API, so it differs when the spec and the cloud disagree:
+// an IP the user reserved without referencing it in the spec is reported as managed, and
+// a .Spec.LoadBalancerIP the user didn't reserve as unmanaged.
+func IPv4ManagementTypeFromSpec(svc *api_v1.Service, addressName string) IPAddressType {
+	if addressName != "" || svc.Spec.LoadBalancerIP != "" {
+		return IPAddrUnmanaged
+	}
+	return IPAddrManaged
+}
+
 // HoldExternalIPv4 reserves cfg.IP for the external IPv4 forwarding rules of the
 // Service, with a controller address named after the single protocol rule, unless
 // a user address already reserves it (by cfg.AddressName or by IP) or the single

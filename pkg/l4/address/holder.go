@@ -57,6 +57,17 @@ func (h *Holder) result() HoldResult {
 	return res
 }
 
+// Held reports whether Hold was called and succeeded and, if so, returns its result
+// without Release, as Hold does. It keeps reporting the result after Release.
+func (h *Holder) Held() (HoldResult, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.done || h.err != nil {
+		return HoldResult{}, false
+	}
+	return h.result(), true
+}
+
 // Release releases the address reserved by Hold, at most once. It does nothing if Hold
 // wasn't called, failed, or was already released. Call it after the last Hold.
 func (h *Holder) Release() error {

@@ -72,6 +72,50 @@ func TestHolderHold(t *testing.T) {
 	}
 }
 
+func TestHolderHeld(t *testing.T) {
+	t.Parallel()
+	held := address.HoldResult{IP: "1.2.3.4", Managed: address.IPAddrManaged}
+
+	testCases := []struct {
+		desc     string
+		hold     bool
+		holdErr  error
+		release  bool
+		wantRes  address.HoldResult
+		wantHeld bool
+	}{
+		{desc: "never held", hold: false},
+		{desc: "hold failed", hold: true, holdErr: errors.New("hold failed")},
+		{desc: "held", hold: true, wantRes: held, wantHeld: true},
+		{desc: "held and released", hold: true, release: true, wantRes: held, wantHeld: true},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			t.Parallel()
+			h := address.NewHolder(func() (address.HoldResult, error) {
+				return address.HoldResult{IP: held.IP, Managed: held.Managed, Release: func() error { return nil }}, tc.holdErr
+			})
+			if tc.hold {
+				_, _ = h.Hold()
+			}
+			if tc.release {
+				if err := h.Release(); err != nil {
+					t.Fatalf("Release() returned error %v, want nil", err)
+				}
+			}
+
+			res, gotHeld := h.Held()
+			if gotHeld != tc.wantHeld {
+				t.Errorf("Held() = _, %v, want %v", gotHeld, tc.wantHeld)
+			}
+			// cmp only considers funcs equal when both are nil: res must have no Release.
+			if diff := cmp.Diff(tc.wantRes, res); diff != "" {
+				t.Errorf("Held() returned an unexpected result (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
 func TestHolderConcurrent(t *testing.T) {
 	t.Parallel()
 	var holdCalls, releaseCalls atomic.Int32
