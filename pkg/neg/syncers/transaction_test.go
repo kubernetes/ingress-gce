@@ -3633,6 +3633,30 @@ func TestCheckEndpointBatchErr(t *testing.T) {
 			endpointOperation: attachOp,
 			expectErr:         negtypes.ErrInvalidEPAttach,
 		},
+		{
+			desc:              "Context deadline exceeded",
+			err:               context.DeadlineExceeded,
+			endpointOperation: attachOp,
+			expectErr:         context.DeadlineExceeded,
+		},
+		{
+			desc:              "Wrapped context deadline exceeded",
+			err:               fmt.Errorf("operation poll failed: %w", context.DeadlineExceeded),
+			endpointOperation: detachOp,
+			expectErr:         context.DeadlineExceeded,
+		},
+		{
+			desc:              "Context canceled",
+			err:               context.Canceled,
+			endpointOperation: attachOp,
+			expectErr:         context.Canceled,
+		},
+		{
+			desc:              "Wrapped context canceled",
+			err:               fmt.Errorf("operation poll failed: %w", context.Canceled),
+			endpointOperation: detachOp,
+			expectErr:         context.Canceled,
+		},
 	}
 
 	for _, tc := range testCases {
@@ -3640,6 +3664,9 @@ func TestCheckEndpointBatchErr(t *testing.T) {
 			endpointBatchErr := checkEndpointBatchErr(tc.err, tc.endpointOperation)
 			if !errors.Is(endpointBatchErr, tc.expectErr) {
 				t.Errorf("checkEndpointBatchErr() = %v, expected %v", endpointBatchErr, tc.expectErr)
+			}
+			if !errors.Is(tc.expectErr, negtypes.ErrInvalidAPIResponse) && errors.Is(endpointBatchErr, negtypes.ErrInvalidAPIResponse) {
+				t.Errorf("checkEndpointBatchErr() = %v, did not expect ErrInvalidAPIResponse", endpointBatchErr)
 			}
 		})
 	}
