@@ -2,14 +2,15 @@ package address_test
 
 import (
 	"context"
+	"net/http"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/k8s-cloud-provider/pkg/cloud"
 	"github.com/GoogleCloudPlatform/k8s-cloud-provider/pkg/cloud/meta"
 	compute "google.golang.org/api/compute/v1"
+	"google.golang.org/api/googleapi"
 	api_v1 "k8s.io/api/core/v1"
 	meta_v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/tools/record"
 	"k8s.io/ingress-gce/pkg/composite"
 	"k8s.io/ingress-gce/pkg/l4/address"
 	"k8s.io/ingress-gce/pkg/l4/annotations"
@@ -35,11 +36,15 @@ func TestHoldExternalIPv4(t *testing.T) {
 		desc          string
 		existingRules []*composite.ForwardingRule
 		service       *api_v1.Service
-		want          address.HoldResult
-		wantTearDown  bool
+		// ip and addressName are the inputs, as ExternalIPv4ToUse returns them.
+		ip           string
+		addressName  string
+		want         address.HoldResult
+		wantTearDown bool
 	}{
 		{
 			desc: "no address passed",
+			ip:   "",
 			service: &api_v1.Service{
 				ObjectMeta: meta_v1.ObjectMeta{
 					Name:      name,
@@ -53,7 +58,9 @@ func TestHoldExternalIPv4(t *testing.T) {
 			},
 		},
 		{
-			desc: "existing address",
+			desc:        "existing address",
+			ip:          reservedIPv4,
+			addressName: reservedIPv4Name,
 			service: &api_v1.Service{
 				ObjectMeta: meta_v1.ObjectMeta{
 					Annotations: map[string]string{
@@ -71,6 +78,7 @@ func TestHoldExternalIPv4(t *testing.T) {
 		},
 		{
 			desc: "legacy forwarding rule exists",
+			ip:   notReservedIPv4,
 			service: &api_v1.Service{
 				ObjectMeta: meta_v1.ObjectMeta{
 					Name:      name,
@@ -92,6 +100,7 @@ func TestHoldExternalIPv4(t *testing.T) {
 		},
 		{
 			desc: "mixed protocol forwarding rule exist",
+			ip:   notReservedIPv4,
 			service: &api_v1.Service{
 				ObjectMeta: meta_v1.ObjectMeta{
 					Name:      name,
@@ -117,7 +126,25 @@ func TestHoldExternalIPv4(t *testing.T) {
 			},
 		},
 		{
+			// A user address already reserves the IP, without being named in cfg.AddressName:
+			// no controller address is created.
+			desc: "user reserved IP without addressName",
+			ip:   reservedIPv4,
+			service: &api_v1.Service{
+				ObjectMeta: meta_v1.ObjectMeta{
+					Name:      name,
+					Namespace: namespace,
+					UID:       kubeSystemUID,
+				},
+			},
+			want: address.HoldResult{
+				IP:      reservedIPv4,
+				Managed: address.IPAddrUnmanaged,
+			},
+		},
+		{
 			desc: "tier from annotation: Premium to Premium",
+			ip:   notReservedIPv4,
 			service: &api_v1.Service{
 				ObjectMeta: meta_v1.ObjectMeta{
 					Name:      name,
@@ -144,6 +171,7 @@ func TestHoldExternalIPv4(t *testing.T) {
 		},
 		{
 			desc: "tier from annotation: Standard to Premium",
+			ip:   notReservedIPv4,
 			service: &api_v1.Service{
 				ObjectMeta: meta_v1.ObjectMeta{
 					Name:      name,
@@ -170,6 +198,7 @@ func TestHoldExternalIPv4(t *testing.T) {
 		},
 		{
 			desc: "tier from annotation: Premium to Standard",
+			ip:   notReservedIPv4,
 			service: &api_v1.Service{
 				ObjectMeta: meta_v1.ObjectMeta{
 					Name:      name,
@@ -201,34 +230,35 @@ func TestHoldExternalIPv4(t *testing.T) {
 			t.Parallel()
 			// Arrange
 			cfg := arrange(t, tC.existingRules, tC.service)
+			cfg.IP, cfg.AddressName = tC.ip, tC.addressName
 
 			// Act
 			got, err := address.HoldExternalIPv4(cfg)
 			if err != nil {
-				t.Fatalf("unexpected err: %v", err)
+				t.Fatalf("address.HoldExternalIPv4() returned error %v, want nil", err)
 			}
 
 			// Assert
 			if got.IP != tC.want.IP {
-				t.Errorf("address.IPv4ToUse(_).IP = %q, want %q", got.IP, tC.want.IP)
+				t.Errorf("address.HoldExternalIPv4().IP = %q, want %q", got.IP, tC.want.IP)
 			}
 			if got.Managed != tC.want.Managed {
-				t.Errorf("address.IPv4ToUse(_).Managed = %v, want %v", got.Managed, tC.want.Managed)
+				t.Errorf("address.HoldExternalIPv4().Managed = %v, want %v", got.Managed, tC.want.Managed)
 			}
 
 			// Verify that address exists
 			region := cfg.Cloud.Region()
 			addr, err := cfg.Cloud.GetRegionAddressByIP(region, got.IP)
 			if err != nil || addr == nil {
-				t.Fatalf("unexpected err: %v", err)
+				t.Fatalf("GetRegionAddressByIP(%q) = %v, %v, want the reserved address", got.IP, addr, err)
 			}
 
 			// Check if release cleans up address
 			if got.Release == nil {
-				t.Fatal("address.IPv4ToUse(_).Release is nil")
+				t.Fatal("address.HoldExternalIPv4().Release is nil")
 			}
 			if err := got.Release(); err != nil {
-				t.Fatalf("unexpected err: %v", err)
+				t.Fatalf("address.HoldExternalIPv4().Release() returned error %v, want nil", err)
 			}
 			addr, err = cfg.Cloud.GetRegionAddress(legacyName, region)
 			if utils.IgnoreHTTPNotFound(err) != nil {
@@ -236,6 +266,10 @@ func TestHoldExternalIPv4(t *testing.T) {
 			}
 			if addr != nil {
 				t.Errorf("address %v not deleted", legacyName)
+			}
+			userAddr, err := cfg.Cloud.GetRegionAddress(reservedIPv4Name, region)
+			if err != nil || userAddr == nil {
+				t.Errorf("GetRegionAddress(%q) = %v, %v, want user address untouched by Release", reservedIPv4Name, userAddr, err)
 			}
 
 			// Check teardown
@@ -274,6 +308,18 @@ func arrange(t *testing.T, existingRules []*composite.ForwardingRule, service *a
 	}
 
 	mockGCE := fakeGCE.Compute().(*cloud.MockGCE)
+	// Like GCE, refuse to reserve an IP that another address already reserves.
+	mockGCE.MockAddresses.InsertHook = func(ctx context.Context, key *meta.Key, obj *compute.Address, m *cloud.MockAddresses, options ...cloud.Option) (bool, error) {
+		if obj.Address == "" {
+			return false, nil
+		}
+		for _, existing := range m.Objects {
+			if existing.ToGA().Address == obj.Address {
+				return true, &googleapi.Error{Code: http.StatusBadRequest, Message: "IP address is already reserved"}
+			}
+		}
+		return false, nil
+	}
 	mockGCE.MockAddresses.GetHook = func(ctx context.Context, key *meta.Key, m *cloud.MockAddresses, options ...cloud.Option) (bool, *compute.Address, error) {
 		// fakeGCE by default returns just inserted values
 		// however if we insert empty address we should get address automatically filed by GCE
@@ -296,7 +342,6 @@ func arrange(t *testing.T, existingRules []*composite.ForwardingRule, service *a
 
 	return address.HoldConfig{
 		Cloud:                 fakeGCE,
-		Recorder:              &record.FakeRecorder{},
 		Logger:                klog.TODO(),
 		ExistingRules:         existingRules,
 		Service:               service,
