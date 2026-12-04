@@ -3,13 +3,13 @@ module k8s.io/ingress-gce
 go 1.26.6
 
 require (
-	github.com/GoogleCloudPlatform/gke-networking-api v0.2.4
+	github.com/GoogleCloudPlatform/gke-networking-api v0.2.11
 	github.com/GoogleCloudPlatform/k8s-cloud-provider v1.35.0
 	github.com/go-logr/logr v1.4.4
 	github.com/google/go-cmp v0.7.0
 	github.com/kr/pretty v0.3.1
 	github.com/prometheus/client_golang v1.24.1
-	github.com/prometheus/client_model v0.6.2
+	github.com/prometheus/client_model v0.6.3
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.0.10
 	github.com/stretchr/testify v1.12.1
@@ -17,14 +17,14 @@ require (
 	golang.org/x/oauth2 v0.36.0
 	google.golang.org/api v0.294.0
 	gopkg.in/ini.v1 v1.67.3
-	istio.io/api v1.30.3
-	k8s.io/api v0.37.0
-	k8s.io/apiextensions-apiserver v0.37.0
-	k8s.io/apimachinery v0.37.0
-	k8s.io/client-go v0.37.0
-	k8s.io/cloud-provider v0.37.0
+	istio.io/api v1.30.9
+	k8s.io/api v0.37.3
+	k8s.io/apiextensions-apiserver v0.37.3
+	k8s.io/apimachinery v0.37.3
+	k8s.io/client-go v0.37.3
+	k8s.io/cloud-provider v0.37.3
 	k8s.io/cloud-provider-gcp/providers v0.28.3-0.20260819214436-4e24531247d7
-	k8s.io/component-base v0.37.0
+	k8s.io/component-base v0.37.3
 	k8s.io/klog/v2 v2.140.0
 	k8s.io/kube-openapi v0.0.0-20260821135717-be32def86098
 	k8s.io/utils v0.0.0-20260707023825-cf1189d6abe3
