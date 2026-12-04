@@ -18,6 +18,15 @@ updates:
       patterns:
       - '*'
   ignore:
+  # Vendored compute/* files exceed ~50 MB (breaking Dependabot PR creation) and conflict with k8s-cloud-provider.
+  - dependency-name: google.golang.org/api
+  # v1.37.x transitively pulls google.golang.org/api v0.316+.
+  - dependency-name: github.com/GoogleCloudPlatform/gke-enterprise-mt
+    update-types:
+    - version-update:semver-major
+    - version-update:semver-minor
+  # Latest pseudo-version uses structured-merge-diff/v7, incompatible with k8s.io/apimachinery v0.37.x.
+  - dependency-name: k8s.io/kube-openapi
   - dependency-name: k8s.io/*
     update-types:
     - version-update:semver-major
@@ -62,10 +71,14 @@ updates:
       patterns:
       - '*'
   ignore:
-  - dependency-name: k8s.io/*
+  - dependency-name: '*'
     update-types:
     - version-update:semver-major
     - version-update:semver-minor
+  - dependency-name: google.golang.org/api
+  - dependency-name: k8s.io/kube-openapi
+  - dependency-name: k8s.io/utils
+  - dependency-name: golang.org/x/exp
   labels:
   - go
   - dependencies
@@ -93,16 +106,33 @@ updates:
   target-branch: release-1.43
   schedule:
     interval: weekly
-  ignore:
-  - dependency-name: k8s.io/*
-    update-types:
-    - version-update:semver-major
-    - version-update:semver-minor
   labels:
   - docker
   - ok-to-test
 - package-ecosystem: gomod
   directory: /
+  target-branch: release-1.43
+  schedule:
+    interval: weekly
+  groups:
+    gomod-dependencies:
+      patterns:
+      - '*'
+  ignore:
+  - dependency-name: '*'
+    update-types:
+    - version-update:semver-major
+    - version-update:semver-minor
+  - dependency-name: google.golang.org/api
+  - dependency-name: k8s.io/kube-openapi
+  - dependency-name: k8s.io/utils
+  - dependency-name: golang.org/x/exp
+  labels:
+  - go
+  - dependencies
+  - ok-to-test
+- package-ecosystem: gomod
+  directory: /hack/tools
   target-branch: release-1.43
   schedule:
     interval: weekly
@@ -119,24 +149,6 @@ updates:
   - go
   - dependencies
   - ok-to-test
-- package-ecosystem: gomod
-  directory: /hack/tools
-  target-branch: release-1.43
-  schedule:
-    interval: weekly
-  groups:
-    gomod-dependencies:
-      patterns:
-      - '*'
-  ignore:
-  - dependency-name: k8s.io/*
-    update-types:
-    - version-update:semver-major
-    - version-update:semver-minor
-  labels:
-  - go
-  - dependencies
-  - ok-to-test
 - package-ecosystem: docker
   directory: /
   target-branch: release-1.42
@@ -155,10 +167,14 @@ updates:
       patterns:
       - '*'
   ignore:
-  - dependency-name: k8s.io/*
+  - dependency-name: '*'
     update-types:
     - version-update:semver-major
     - version-update:semver-minor
+  - dependency-name: google.golang.org/api
+  - dependency-name: k8s.io/kube-openapi
+  - dependency-name: k8s.io/utils
+  - dependency-name: golang.org/x/exp
   labels:
   - go
   - dependencies
@@ -199,10 +215,14 @@ updates:
       patterns:
       - '*'
   ignore:
-  - dependency-name: k8s.io/*
+  - dependency-name: '*'
     update-types:
     - version-update:semver-major
     - version-update:semver-minor
+  - dependency-name: google.golang.org/api
+  - dependency-name: k8s.io/kube-openapi
+  - dependency-name: k8s.io/utils
+  - dependency-name: golang.org/x/exp
   labels:
   - go
   - dependencies
@@ -243,10 +263,14 @@ updates:
       patterns:
       - '*'
   ignore:
-  - dependency-name: k8s.io/*
+  - dependency-name: '*'
     update-types:
     - version-update:semver-major
     - version-update:semver-minor
+  - dependency-name: google.golang.org/api
+  - dependency-name: k8s.io/kube-openapi
+  - dependency-name: k8s.io/utils
+  - dependency-name: golang.org/x/exp
   labels:
   - go
   - dependencies
@@ -287,10 +311,14 @@ updates:
       patterns:
       - '*'
   ignore:
-  - dependency-name: k8s.io/*
+  - dependency-name: '*'
     update-types:
     - version-update:semver-major
     - version-update:semver-minor
+  - dependency-name: google.golang.org/api
+  - dependency-name: k8s.io/kube-openapi
+  - dependency-name: k8s.io/utils
+  - dependency-name: golang.org/x/exp
   labels:
   - go
   - dependencies
@@ -331,189 +359,218 @@ updates:
       patterns:
       - '*'
   ignore:
-  - dependency-name: k8s.io/*
+  - dependency-name: '*'
     update-types:
     - version-update:semver-major
     - version-update:semver-minor
-  labels:
-  - go
-  - dependencies
-  - ok-to-test
-- package-ecosystem: gomod
-  directory: /hack/tools
-  target-branch: release-1.38
-  schedule:
-    interval: weekly
-  groups:
-    gomod-dependencies:
-      patterns:
-      - '*'
-  ignore:
-  - dependency-name: k8s.io/*
-    update-types:
-    - version-update:semver-major
-    - version-update:semver-minor
-  labels:
-  - go
-  - dependencies
-  - ok-to-test
-- package-ecosystem: docker
-  directory: /
-  target-branch: release-1.37
-  schedule:
-    interval: weekly
-  labels:
-  - docker
-  - ok-to-test
-- package-ecosystem: gomod
-  directory: /
-  target-branch: release-1.37
-  schedule:
-    interval: weekly
-  groups:
-    gomod-dependencies:
-      patterns:
-      - '*'
-  ignore:
-  - dependency-name: k8s.io/*
-    update-types:
-    - version-update:semver-major
-    - version-update:semver-minor
-  labels:
-  - go
-  - dependencies
-  - ok-to-test
-- package-ecosystem: gomod
-  directory: /hack/tools
-  target-branch: release-1.37
-  schedule:
-    interval: weekly
-  groups:
-    gomod-dependencies:
-      patterns:
-      - '*'
-  ignore:
-  - dependency-name: k8s.io/*
-    update-types:
-    - version-update:semver-major
-    - version-update:semver-minor
-  labels:
-  - go
-  - dependencies
-  - ok-to-test
-- package-ecosystem: docker
-  directory: /
-  target-branch: release-1.36
-  schedule:
-    interval: weekly
-  labels:
-  - docker
-  - ok-to-test
-- package-ecosystem: gomod
-  directory: /
-  target-branch: release-1.36
-  schedule:
-    interval: weekly
-  groups:
-    gomod-dependencies:
-      patterns:
-      - '*'
-  ignore:
-  - dependency-name: k8s.io/*
-    update-types:
-    - version-update:semver-major
-    - version-update:semver-minor
-  labels:
-  - go
-  - dependencies
-  - ok-to-test
-- package-ecosystem: gomod
-  directory: /hack/tools
-  target-branch: release-1.36
-  schedule:
-    interval: weekly
-  groups:
-    gomod-dependencies:
-      patterns:
-      - '*'
-  ignore:
-  - dependency-name: k8s.io/*
-    update-types:
-    - version-update:semver-major
-    - version-update:semver-minor
-  labels:
-  - go
-  - dependencies
-  - ok-to-test
-- package-ecosystem: docker
-  directory: /
-  target-branch: release-1.35
-  schedule:
-    interval: weekly
-  labels:
-  - docker
-  - ok-to-test
-- package-ecosystem: gomod
-  directory: /
-  target-branch: release-1.35
-  schedule:
-    interval: weekly
-  groups:
-    gomod-dependencies:
-      patterns:
-      - '*'
-  ignore:
-  - dependency-name: k8s.io/*
-    update-types:
-    - version-update:semver-major
-    - version-update:semver-minor
-  labels:
-  - go
-  - dependencies
-  - ok-to-test
-- package-ecosystem: gomod
-  directory: /hack/tools
-  target-branch: release-1.35
-  schedule:
-    interval: weekly
-  groups:
-    gomod-dependencies:
-      patterns:
-      - '*'
-  ignore:
-  - dependency-name: k8s.io/*
-    update-types:
-    - version-update:semver-major
-    - version-update:semver-minor
-  labels:
-  - go
-  - dependencies
-  - ok-to-test
-- package-ecosystem: docker
-  directory: /
-  target-branch: release-1.34
-  schedule:
-    interval: weekly
-  labels:
-  - docker
-  - ok-to-test
-- package-ecosystem: gomod
-  directory: /
-  target-branch: release-1.34
-  schedule:
-    interval: weekly
-  groups:
-    gomod-dependencies:
-      patterns:
-      - '*'
-  ignore:
+  - dependency-name: google.golang.org/api
+  - dependency-name: k8s.io/kube-openapi
+  - dependency-name: k8s.io/utils
+  - dependency-name: golang.org/x/exp
+  # v1.67.1+ renamed module path to gopkg.in/ini.v1, breaking `go get`.
+  - dependency-name: github.com/go-ini/ini
+  # v0.2.x client generated code requires newer k8s.io/client-go than release-1.34..1.38.
   - dependency-name: github.com/GoogleCloudPlatform/gke-networking-api
-    versions:
-    - '>= 0.2.0'
+  labels:
+  - go
+  - dependencies
+  - ok-to-test
+- package-ecosystem: gomod
+  directory: /hack/tools
+  target-branch: release-1.38
+  schedule:
+    interval: weekly
+  groups:
+    gomod-dependencies:
+      patterns:
+      - '*'
+  ignore:
   - dependency-name: k8s.io/*
     update-types:
     - version-update:semver-major
     - version-update:semver-minor
+  labels:
+  - go
+  - dependencies
+  - ok-to-test
+- package-ecosystem: docker
+  directory: /
+  target-branch: release-1.37
+  schedule:
+    interval: weekly
+  labels:
+  - docker
+  - ok-to-test
+- package-ecosystem: gomod
+  directory: /
+  target-branch: release-1.37
+  schedule:
+    interval: weekly
+  groups:
+    gomod-dependencies:
+      patterns:
+      - '*'
+  ignore:
+  - dependency-name: '*'
+    update-types:
+    - version-update:semver-major
+    - version-update:semver-minor
+  - dependency-name: google.golang.org/api
+  - dependency-name: k8s.io/kube-openapi
+  - dependency-name: k8s.io/utils
+  - dependency-name: golang.org/x/exp
+  - dependency-name: github.com/go-ini/ini
+  - dependency-name: github.com/GoogleCloudPlatform/gke-networking-api
+  labels:
+  - go
+  - dependencies
+  - ok-to-test
+- package-ecosystem: gomod
+  directory: /hack/tools
+  target-branch: release-1.37
+  schedule:
+    interval: weekly
+  groups:
+    gomod-dependencies:
+      patterns:
+      - '*'
+  ignore:
+  - dependency-name: k8s.io/*
+    update-types:
+    - version-update:semver-major
+    - version-update:semver-minor
+  labels:
+  - go
+  - dependencies
+  - ok-to-test
+- package-ecosystem: docker
+  directory: /
+  target-branch: release-1.36
+  schedule:
+    interval: weekly
+  labels:
+  - docker
+  - ok-to-test
+- package-ecosystem: gomod
+  directory: /
+  target-branch: release-1.36
+  schedule:
+    interval: weekly
+  groups:
+    gomod-dependencies:
+      patterns:
+      - '*'
+  ignore:
+  - dependency-name: '*'
+    update-types:
+    - version-update:semver-major
+    - version-update:semver-minor
+  - dependency-name: google.golang.org/api
+  - dependency-name: k8s.io/kube-openapi
+  - dependency-name: k8s.io/utils
+  - dependency-name: golang.org/x/exp
+  - dependency-name: github.com/go-ini/ini
+  - dependency-name: github.com/GoogleCloudPlatform/gke-networking-api
+  labels:
+  - go
+  - dependencies
+  - ok-to-test
+- package-ecosystem: gomod
+  directory: /hack/tools
+  target-branch: release-1.36
+  schedule:
+    interval: weekly
+  groups:
+    gomod-dependencies:
+      patterns:
+      - '*'
+  ignore:
+  - dependency-name: k8s.io/*
+    update-types:
+    - version-update:semver-major
+    - version-update:semver-minor
+  labels:
+  - go
+  - dependencies
+  - ok-to-test
+- package-ecosystem: docker
+  directory: /
+  target-branch: release-1.35
+  schedule:
+    interval: weekly
+  labels:
+  - docker
+  - ok-to-test
+- package-ecosystem: gomod
+  directory: /
+  target-branch: release-1.35
+  schedule:
+    interval: weekly
+  groups:
+    gomod-dependencies:
+      patterns:
+      - '*'
+  ignore:
+  - dependency-name: '*'
+    update-types:
+    - version-update:semver-major
+    - version-update:semver-minor
+  - dependency-name: google.golang.org/api
+  - dependency-name: k8s.io/kube-openapi
+  - dependency-name: k8s.io/utils
+  - dependency-name: golang.org/x/exp
+  - dependency-name: github.com/go-ini/ini
+  - dependency-name: github.com/GoogleCloudPlatform/gke-networking-api
+  labels:
+  - go
+  - dependencies
+  - ok-to-test
+- package-ecosystem: gomod
+  directory: /hack/tools
+  target-branch: release-1.35
+  schedule:
+    interval: weekly
+  groups:
+    gomod-dependencies:
+      patterns:
+      - '*'
+  ignore:
+  - dependency-name: k8s.io/*
+    update-types:
+    - version-update:semver-major
+    - version-update:semver-minor
+  labels:
+  - go
+  - dependencies
+  - ok-to-test
+- package-ecosystem: docker
+  directory: /
+  target-branch: release-1.34
+  schedule:
+    interval: weekly
+  labels:
+  - docker
+  - ok-to-test
+- package-ecosystem: gomod
+  directory: /
+  target-branch: release-1.34
+  schedule:
+    interval: weekly
+  groups:
+    gomod-dependencies:
+      patterns:
+      - '*'
+  ignore:
+  - dependency-name: '*'
+    update-types:
+    - version-update:semver-major
+    - version-update:semver-minor
+  - dependency-name: google.golang.org/api
+  - dependency-name: k8s.io/kube-openapi
+  - dependency-name: k8s.io/utils
+  - dependency-name: golang.org/x/exp
+  - dependency-name: github.com/go-ini/ini
+  - dependency-name: github.com/GoogleCloudPlatform/gke-networking-api
   labels:
   - go
   - dependencies
