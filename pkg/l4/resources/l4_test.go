@@ -3525,3 +3525,46 @@ func TestEnsureInternalLoadBalancerIPCollectionError(t *testing.T) {
 		})
 	}
 }
+
+func TestIPv6OnlyILBStaticIPAnnotationChange(t *testing.T) {
+	t.Parallel()
+	nodeNames := []string{"test-node-1"}
+	svc := test.NewL4ILBDualStackService(8080, v1.ProtocolTCP, []v1.IPFamily{v1.IPv6Protocol}, v1.ServiceExternalTrafficPolicyTypeCluster)
+	l4 := mustSetupILBTestHandler(t, svc, nodeNames)
+
+	for _, addr := range []*ga.Address{
+		{Name: "ipv6-a", Address: "2::2", IpVersion: "IPV6", PrefixLength: 96, AddressType: "INTERNAL"},
+		{Name: "ipv6-b", Address: "2::3", IpVersion: "IPV6", PrefixLength: 96, AddressType: "INTERNAL"},
+	} {
+		if err := l4.cloud.ReserveRegionAddress(addr, l4.cloud.Region()); err != nil {
+			t.Fatalf("ReserveRegionAddress(%q) err = %v", addr.Name, err)
+		}
+	}
+
+	// 1. Initial sync with static IP A.
+	svc.Annotations[annotations.StaticL4AddressesAnnotationKey] = "ipv6-a"
+	res := l4.EnsureInternalLoadBalancer(nodeNames, svc)
+	if res.Error != nil {
+		t.Fatalf("initial EnsureInternalLoadBalancer() err = %v", res.Error)
+	}
+	if len(res.Status.Ingress) != 1 || res.Status.Ingress[0].IP != "2::2" {
+		t.Fatalf("initial Status.Ingress = %v, want [2::2]", res.Status.Ingress)
+	}
+
+	// 2. Update annotation to static IP B on the existing Service.
+	svc.Annotations[annotations.StaticL4AddressesAnnotationKey] = "ipv6-b"
+	res = l4.EnsureInternalLoadBalancer(nodeNames, svc)
+	if res.Error != nil {
+		t.Fatalf("update EnsureInternalLoadBalancer() err = %v", res.Error)
+	}
+	if len(res.Status.Ingress) != 1 || res.Status.Ingress[0].IP != "2::3" {
+		t.Errorf("updated Status.Ingress = %v, want [2::3]", res.Status.Ingress)
+	}
+	fr, err := l4.forwardingRules.Get(l4.getIPv6FRName())
+	if err != nil || fr == nil {
+		t.Fatalf("forwardingRules.Get() = (%v, %v), want non-nil rule", fr, err)
+	}
+	if fr.IPAddress != "2::3" {
+		t.Errorf("forwarding rule IPAddress = %q, want %q", fr.IPAddress, "2::3")
+	}
+}
