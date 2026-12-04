@@ -17,6 +17,11 @@ updates:
     gomod-dependencies:
       patterns:
       - '*'
+  ignore:
+  - dependency-name: k8s.io/*
+    update-types:
+    - version-update:semver-major
+    - version-update:semver-minor
   labels:
   - go
   - dependencies
@@ -30,6 +35,11 @@ updates:
     gomod-dependencies:
       patterns:
       - '*'
+  ignore:
+  - dependency-name: k8s.io/*
+    update-types:
+    - version-update:semver-major
+    - version-update:semver-minor
   labels:
   - go
   - dependencies
@@ -51,6 +61,11 @@ updates:
     gomod-dependencies:
       patterns:
       - '*'
+  ignore:
+  - dependency-name: k8s.io/*
+    update-types:
+    - version-update:semver-major
+    - version-update:semver-minor
   labels:
   - go
   - dependencies
@@ -64,6 +79,11 @@ updates:
     gomod-dependencies:
       patterns:
       - '*'
+  ignore:
+  - dependency-name: k8s.io/*
+    update-types:
+    - version-update:semver-major
+    - version-update:semver-minor
   labels:
   - go
   - dependencies
@@ -73,6 +93,11 @@ updates:
   target-branch: release-1.43
   schedule:
     interval: weekly
+  ignore:
+  - dependency-name: k8s.io/*
+    update-types:
+    - version-update:semver-major
+    - version-update:semver-minor
   labels:
   - docker
   - ok-to-test
@@ -85,6 +110,11 @@ updates:
     gomod-dependencies:
       patterns:
       - '*'
+  ignore:
+  - dependency-name: k8s.io/*
+    update-types:
+    - version-update:semver-major
+    - version-update:semver-minor
   labels:
   - go
   - dependencies
@@ -98,6 +128,11 @@ updates:
     gomod-dependencies:
       patterns:
       - '*'
+  ignore:
+  - dependency-name: k8s.io/*
+    update-types:
+    - version-update:semver-major
+    - version-update:semver-minor
   labels:
   - go
   - dependencies
@@ -119,6 +154,11 @@ updates:
     gomod-dependencies:
       patterns:
       - '*'
+  ignore:
+  - dependency-name: k8s.io/*
+    update-types:
+    - version-update:semver-major
+    - version-update:semver-minor
   labels:
   - go
   - dependencies
@@ -128,6 +168,11 @@ updates:
   target-branch: release-1.42
   schedule:
     interval: weekly
+  ignore:
+  - dependency-name: k8s.io/*
+    update-types:
+    - version-update:semver-major
+    - version-update:semver-minor
   groups:
     gomod-dependencies:
       patterns:
@@ -153,6 +198,11 @@ updates:
     gomod-dependencies:
       patterns:
       - '*'
+  ignore:
+  - dependency-name: k8s.io/*
+    update-types:
+    - version-update:semver-major
+    - version-update:semver-minor
   labels:
   - go
   - dependencies
@@ -166,6 +216,11 @@ updates:
     gomod-dependencies:
       patterns:
       - '*'
+  ignore:
+  - dependency-name: k8s.io/*
+    update-types:
+    - version-update:semver-major
+    - version-update:semver-minor
   labels:
   - go
   - dependencies
@@ -187,6 +242,11 @@ updates:
     gomod-dependencies:
       patterns:
       - '*'
+  ignore:
+  - dependency-name: k8s.io/*
+    update-types:
+    - version-update:semver-major
+    - version-update:semver-minor
   labels:
   - go
   - dependencies
@@ -200,6 +260,11 @@ updates:
     gomod-dependencies:
       patterns:
       - '*'
+  ignore:
+  - dependency-name: k8s.io/*
+    update-types:
+    - version-update:semver-major
+    - version-update:semver-minor
   labels:
   - go
   - dependencies
@@ -221,6 +286,11 @@ updates:
     gomod-dependencies:
       patterns:
       - '*'
+  ignore:
+  - dependency-name: k8s.io/*
+    update-types:
+    - version-update:semver-major
+    - version-update:semver-minor
   labels:
   - go
   - dependencies
@@ -234,6 +304,11 @@ updates:
     gomod-dependencies:
       patterns:
       - '*'
+  ignore:
+  - dependency-name: k8s.io/*
+    update-types:
+    - version-update:semver-major
+    - version-update:semver-minor
   labels:
   - go
   - dependencies
@@ -255,6 +330,11 @@ updates:
     gomod-dependencies:
       patterns:
       - '*'
+  ignore:
+  - dependency-name: k8s.io/*
+    update-types:
+    - version-update:semver-major
+    - version-update:semver-minor
   labels:
   - go
   - dependencies
@@ -268,6 +348,11 @@ updates:
     gomod-dependencies:
       patterns:
       - '*'
+  ignore:
+  - dependency-name: k8s.io/*
+    update-types:
+    - version-update:semver-major
+    - version-update:semver-minor
   labels:
   - go
   - dependencies
@@ -289,6 +374,11 @@ updates:
     gomod-dependencies:
       patterns:
       - '*'
+  ignore:
+  - dependency-name: k8s.io/*
+    update-types:
+    - version-update:semver-major
+    - version-update:semver-minor
   labels:
   - go
   - dependencies
@@ -302,6 +392,11 @@ updates:
     gomod-dependencies:
       patterns:
       - '*'
+  ignore:
+  - dependency-name: k8s.io/*
+    update-types:
+    - version-update:semver-major
+    - version-update:semver-minor
   labels:
   - go
   - dependencies
@@ -323,6 +418,11 @@ updates:
     gomod-dependencies:
       patterns:
       - '*'
+  ignore:
+  - dependency-name: k8s.io/*
+    update-types:
+    - version-update:semver-major
+    - version-update:semver-minor
   labels:
   - go
   - dependencies
@@ -336,6 +436,11 @@ updates:
     gomod-dependencies:
       patterns:
       - '*'
+  ignore:
+  - dependency-name: k8s.io/*
+    update-types:
+    - version-update:semver-major
+    - version-update:semver-minor
   labels:
   - go
   - dependencies
@@ -357,6 +462,11 @@ updates:
     gomod-dependencies:
       patterns:
       - '*'
+  ignore:
+  - dependency-name: k8s.io/*
+    update-types:
+    - version-update:semver-major
+    - version-update:semver-minor
   labels:
   - go
   - dependencies
@@ -370,6 +480,11 @@ updates:
     gomod-dependencies:
       patterns:
       - '*'
+  ignore:
+  - dependency-name: k8s.io/*
+    update-types:
+    - version-update:semver-major
+    - version-update:semver-minor
   labels:
   - go
   - dependencies
@@ -395,6 +510,10 @@ updates:
   - dependency-name: github.com/GoogleCloudPlatform/gke-networking-api
     versions:
     - '>= 0.2.0'
+  - dependency-name: k8s.io/*
+    update-types:
+    - version-update:semver-major
+    - version-update:semver-minor
   labels:
   - go
   - dependencies
@@ -408,6 +527,11 @@ updates:
     gomod-dependencies:
       patterns:
       - '*'
+  ignore:
+  - dependency-name: k8s.io/*
+    update-types:
+    - version-update:semver-major
+    - version-update:semver-minor
   labels:
   - go
   - dependencies
