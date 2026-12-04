@@ -1,7 +1,12 @@
+
+
 # GLBC
 
 [![GitHub release](https://img.shields.io/github/release/kubernetes/ingress-gce.svg)](https://github.com/kubernetes/ingress-gce/releases)
 [![Go Report Card](https://goreportcard.com/badge/github.com/kubernetes/ingress-gce)](https://goreportcard.com/report/github.com/kubernetes/ingress-gce)
+
+This branch is EOL and will no longer be updated.
+For K8s 1.32 use branch release-1.34 or later for other K8s versions.
 
 GLBC is a GCE L7 load balancer controller that manages external loadbalancers configured through the Kubernetes Ingress API.
 
