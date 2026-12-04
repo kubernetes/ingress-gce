@@ -21,6 +21,7 @@ set -o pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." &> /dev/null && pwd -P)"
 cd "${REPO_ROOT}"
 
+hack/verify-eol.sh
 hack/verify-gofmt.sh
 hack/verify-govet.sh
 hack/verify-lint.sh
