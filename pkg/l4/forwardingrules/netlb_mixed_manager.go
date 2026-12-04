@@ -82,33 +82,63 @@ func (m *MixedManagerNetLB) EnsureIPv4(backendServiceLink string) (EnsureNetLBRe
 	if err != nil {
 		return res, err
 	}
+	existingRules := []*composite.ForwardingRule{existing.Legacy, existing.TCP, existing.UDP, existing.L3}
 
-	addressHandle, err := address.HoldExternalIPv4(address.HoldConfig{
-		Cloud:                 m.Cloud,
-		Recorder:              m.Recorder,
-		Logger:                m.Logger,
-		Service:               m.Service,
-		ExistingRules:         []*composite.ForwardingRule{existing.Legacy, existing.TCP, existing.UDP, existing.L3},
-		ForwardingRuleDeleter: m.Provider,
-	})
+	ipToUse, ipv4AddressName, err := address.ExternalIPv4ToUse(m.Cloud, m.Recorder, m.Service, existingRules)
 	if err != nil {
 		return res, err
 	}
+
+	// The address is only reserved when a forwarding rule is created, changed, or deleted
+	// while the sync uses its IP again, and released when EnsureIPv4 returns (see
+	// address.Holder). A sync that leaves the rules in place doesn't reserve or release it.
+	holder := address.NewHolder(func() (address.HoldResult, error) {
+		return address.HoldExternalIPv4(address.HoldConfig{
+			Cloud:                 m.Cloud,
+			Logger:                m.Logger,
+			Service:               m.Service,
+			IP:                    ipToUse,
+			AddressName:           ipv4AddressName,
+			ExistingRules:         existingRules,
+			ForwardingRuleDeleter: m.Provider,
+		})
+	})
 	defer func() {
-		err = addressHandle.Release()
-		if err != nil {
+		if err := holder.Release(); err != nil {
 			m.Logger.Error(err, "failed to release address reservation, possibly causing an orphan")
 		}
 	}()
-	res.IPManaged = addressHandle.Managed
+	// ipManagement is whether the controller manages the IP: as observed by the reservation,
+	// or, on syncs that don't reserve it, inferred from the Service spec as for the single
+	// protocol rule.
+	ipManagement := func() address.IPAddressType {
+		if held, ok := holder.Held(); ok {
+			return held.Managed
+		}
+		if m.Cloud.IsLegacyNetwork() {
+			return address.IPAddrUndefined
+		}
+		return address.IPv4ManagementTypeFromSpec(m.Service, ipv4AddressName)
+	}
 
 	// We need to delete legacy named forwarding rule to avoid port collisions
-	if err := m.deleteLegacy(); err != nil {
-		return res, err
+	if existing.Legacy != nil {
+		// The mixed protocol rules take over its IP: hold it first.
+		if _, err := holder.Hold(); err != nil {
+			return res, err
+		}
+		res.SyncStatus = l4utils.ResourceUpdate
+		if err := m.deleteLegacy(); err != nil {
+			return res, err
+		}
 	}
 
 	if m.L3DefaultEnabled {
-		res.L3FwdRule, res.SyncStatus, err = m.ensure(existing.L3, backendServiceLink, "L3_DEFAULT", addressHandle.IP)
+		var l3Sync l4utils.ResourceSyncStatus
+		res.L3FwdRule, l3Sync, err = m.ensure(existing.L3, backendServiceLink, "L3_DEFAULT", ipToUse, holder)
+		if l3Sync == l4utils.ResourceUpdate {
+			res.SyncStatus = l4utils.ResourceUpdate
+		}
 		if err != nil {
 			return res, err
 		}
@@ -116,17 +146,26 @@ func (m *MixedManagerNetLB) EnsureIPv4(backendServiceLink string) (EnsureNetLBRe
 		haveToDeleteSplitRules := existing.TCP != nil || existing.UDP != nil
 		if haveToDeleteSplitRules {
 			m.Logger.Info("TCP and UDP forwarding rules are present, deleting them in favor of L3_DEFAULT rule")
+			// The L3_DEFAULT rule uses their IP: hold it while they are deleted.
+			if _, err := holder.Hold(); err != nil {
+				return res, err
+			}
 			res.SyncStatus = l4utils.ResourceUpdate
 			if err := m.deleteExistingSplit(existing); err != nil {
 				return res, err
 			}
 		}
 
+		res.IPManaged = ipManagement()
 		return res, nil
 	}
 
 	if existing.L3 != nil {
 		m.Logger.Info("L3 forwarding rule is present, deleting it in favor of split TCP and UDP rules")
+		// The split rules take over its IP: hold it first.
+		if _, err := holder.Hold(); err != nil {
+			return res, err
+		}
 		res.SyncStatus = l4utils.ResourceUpdate
 		if err := m.delete("l3"); err != nil {
 			return res, err
@@ -139,16 +178,21 @@ func (m *MixedManagerNetLB) EnsureIPv4(backendServiceLink string) (EnsureNetLBRe
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		res.TCPFwdRule, tcpSync, tcpErr = m.ensure(existing.TCP, backendServiceLink, "TCP", addressHandle.IP)
+		res.TCPFwdRule, tcpSync, tcpErr = m.ensure(existing.TCP, backendServiceLink, "TCP", ipToUse, holder)
 	}()
 	go func() {
 		defer wg.Done()
-		res.UDPFwdRule, udpSync, udpErr = m.ensure(existing.UDP, backendServiceLink, "UDP", addressHandle.IP)
+		res.UDPFwdRule, udpSync, udpErr = m.ensure(existing.UDP, backendServiceLink, "UDP", ipToUse, holder)
 	}()
 
 	wg.Wait()
 	if tcpSync == l4utils.ResourceUpdate || udpSync == l4utils.ResourceUpdate {
 		res.SyncStatus = l4utils.ResourceUpdate
+	}
+	res.IPManaged = ipManagement()
+	// Both rules fail with the same error when the shared reservation fails: report it once.
+	if tcpErr != nil && errors.Is(udpErr, tcpErr) {
+		udpErr = nil
 	}
 	err = errors.Join(tcpErr, udpErr)
 
@@ -156,14 +200,16 @@ func (m *MixedManagerNetLB) EnsureIPv4(backendServiceLink string) (EnsureNetLBRe
 }
 
 // ensure has similar implementation to the L4NetLB.ensureIPv4ForwardingRule,
-// but can use multiple names for fwd rule.
-// This will:
-// * compare existing rule to wanted
-// * if doesnt exist 	-> create
-// * if equal 			-> do nothing
-// * if can be patched 	-> patch
-// * else 				-> delete and recreate
-func (m *MixedManagerNetLB) ensure(existing *composite.ForwardingRule, backendServiceLink, protocol, ip string) (*composite.ForwardingRule, l4utils.ResourceSyncStatus, error) {
+// but can use multiple names for fwd rule. If the rule exists, it compares it with the
+// wanted one built with ip, and does nothing if they are equal. Otherwise it holds the
+// IP with holder, builds the wanted rule with the held IP, and then:
+//   - creates the rule if it doesn't exist,
+//   - fails with a network tier error if the existing rule is in another network tier,
+//   - patches the rule if it can be patched,
+//   - deletes and re-creates it otherwise.
+//
+// holder is shared by the rules of the Service and may be used concurrently.
+func (m *MixedManagerNetLB) ensure(existing *composite.ForwardingRule, backendServiceLink, protocol, ip string, holder *address.Holder) (*composite.ForwardingRule, l4utils.ResourceSyncStatus, error) {
 	name := m.name(protocol)
 	start := time.Now()
 	log := m.Logger.
@@ -175,7 +221,33 @@ func (m *MixedManagerNetLB) ensure(existing *composite.ForwardingRule, backendSe
 		log.Info("Finished ensuring external forwarding rule for L4 NetLB Service", "timeTaken", time.Since(start))
 	}()
 
-	wanted, err := m.buildWanted(backendServiceLink, name, protocol, ip)
+	// Equal
+	if existing != nil {
+		wantedBeforeHold, err := m.buildWanted(backendServiceLink, name, protocol, ip)
+		if err != nil {
+			log.Error(err, "buildWanted returned error")
+			return nil, l4utils.ResourceResync, err
+		}
+		equal, err := EqualIPv4(existing, wantedBeforeHold)
+		if err != nil {
+			log.Error(err, "EqualIPv4 returned error")
+			return nil, l4utils.ResourceResync, err
+		}
+		if equal {
+			return existing, l4utils.ResourceResync, nil
+		}
+	}
+
+	// The forwarding rule is created or changed: hold its IP first (the reservation picks it
+	// when ip is empty). With a network tier annotation, the reservation also tears down
+	// rules with another network tier, which must happen before the mismatch is reported below:
+	// otherwise the rule in the old tier would never be deleted, and every sync would report
+	// the mismatch again.
+	held, err := holder.Hold()
+	if err != nil {
+		return nil, l4utils.ResourceResync, err
+	}
+	wanted, err := m.buildWanted(backendServiceLink, name, protocol, held.IP)
 	if err != nil {
 		log.Error(err, "buildWanted returned error")
 		return nil, l4utils.ResourceResync, err
@@ -195,14 +267,6 @@ func (m *MixedManagerNetLB) ensure(existing *composite.ForwardingRule, backendSe
 		resource := fmt.Sprintf("Forwarding rule (%v)", name)
 		networkTierMismatchErr := l4utils.NewNetworkTierErr(resource, wanted.NetworkTier, wanted.NetworkTier)
 		return nil, l4utils.ResourceUpdate, networkTierMismatchErr
-	}
-
-	// Equal
-	if equal, err := EqualIPv4(existing, wanted); err != nil {
-		log.Error(err, "EqualIPV4 returned error")
-		return nil, l4utils.ResourceResync, err
-	} else if equal {
-		return existing, l4utils.ResourceResync, err
 	}
 
 	// Patchable
