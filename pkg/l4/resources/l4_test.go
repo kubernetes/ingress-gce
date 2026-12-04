@@ -18,6 +18,7 @@ limitations under the License.
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"reflect"
@@ -3523,5 +3524,105 @@ func TestEnsureInternalLoadBalancerIPCollectionError(t *testing.T) {
 				t.Errorf("Expected IPCollectionV6Error warning event, but got none")
 			}
 		})
+	}
+}
+
+func TestEnsureInternalLoadBalancerOldForwardingRuleGetError(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		desc                string
+		ipFamilies          []v1.IPFamily
+		wantResourceInError string
+	}{
+		{
+			desc:                "IPv4 forwarding rule get error",
+			ipFamilies:          []v1.IPFamily{v1.IPv4Protocol},
+			wantResourceInError: annotations.ForwardingRuleResource,
+		},
+		{
+			desc:                "IPv6 forwarding rule get error",
+			ipFamilies:          []v1.IPFamily{v1.IPv6Protocol},
+			wantResourceInError: annotations.ForwardingRuleIPv6Resource,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			t.Parallel()
+			nodeNames := []string{"test-node-1"}
+			svc := test.NewL4ILBDualStackService(8080, v1.ProtocolTCP, tc.ipFamilies, v1.ServiceExternalTrafficPolicyTypeCluster)
+			l4 := mustSetupILBTestHandler(t, svc, nodeNames)
+
+			mockGCE := l4.cloud.Compute().(*cloud.MockGCE)
+			getErr := errors.New("transient forwarding rule get error")
+			mockGCE.MockForwardingRules.GetHook = func(_ context.Context, _ *meta.Key, _ *cloud.MockForwardingRules, _ ...cloud.Option) (bool, *ga.ForwardingRule, error) {
+				return true, nil, getErr
+			}
+			mockGCE.MockAddresses.InsertHook = func(_ context.Context, key *meta.Key, _ *ga.Address, _ *cloud.MockAddresses, _ ...cloud.Option) (bool, error) {
+				t.Errorf("unexpected ReserveRegionAddress(%q) after forwarding rule Get error", key.Name)
+				return false, nil
+			}
+			mockGCE.MockForwardingRules.InsertHook = func(_ context.Context, key *meta.Key, _ *ga.ForwardingRule, _ *cloud.MockForwardingRules, _ ...cloud.Option) (bool, error) {
+				t.Errorf("unexpected CreateForwardingRule(%q) after forwarding rule Get error", key.Name)
+				return false, nil
+			}
+
+			res := l4.EnsureInternalLoadBalancer(nodeNames, svc)
+			if !errors.Is(res.Error, getErr) {
+				t.Errorf("EnsureInternalLoadBalancer() err = %v, want %v", res.Error, getErr)
+			}
+			if res.GCEResourceInError != tc.wantResourceInError {
+				t.Errorf("EnsureInternalLoadBalancer() GCEResourceInError = %q, want %q", res.GCEResourceInError, tc.wantResourceInError)
+			}
+			if res.Status != nil {
+				t.Errorf("EnsureInternalLoadBalancer() Status = %v, want nil", res.Status)
+			}
+		})
+	}
+}
+
+func TestEnsureInternalLoadBalancerDualStackIPv6GetErrorReleasesIPv4Address(t *testing.T) {
+	t.Parallel()
+	nodeNames := []string{"test-node-1"}
+	svc := test.NewL4ILBDualStackService(8080, v1.ProtocolTCP, []v1.IPFamily{v1.IPv4Protocol, v1.IPv6Protocol}, v1.ServiceExternalTrafficPolicyTypeCluster)
+	l4 := mustSetupILBTestHandler(t, svc, nodeNames)
+
+	mockGCE := l4.cloud.Compute().(*cloud.MockGCE)
+	getErr := errors.New("ipv6 forwarding rule get error")
+	ipv4FRName := l4.GetFRName()
+	ipv6FRName := l4.getIPv6FRName()
+	mockGCE.MockForwardingRules.GetHook = func(_ context.Context, key *meta.Key, _ *cloud.MockForwardingRules, _ ...cloud.Option) (bool, *ga.ForwardingRule, error) {
+		if key.Name == ipv6FRName {
+			return true, nil, getErr
+		}
+		return false, nil, nil
+	}
+	ipv4Reserved := false
+	mockGCE.MockAddresses.InsertHook = func(ctx context.Context, key *meta.Key, obj *ga.Address, m *cloud.MockAddresses, options ...cloud.Option) (bool, error) {
+		if key.Name == ipv4FRName {
+			ipv4Reserved = true
+		}
+		if key.Name == ipv6FRName {
+			t.Errorf("unexpected ReserveRegionAddress(%q) after IPv6 forwarding rule Get error", key.Name)
+		}
+		return mock.InsertAddressHook(ctx, key, obj, m, options...)
+	}
+
+	res := l4.EnsureInternalLoadBalancer(nodeNames, svc)
+	if !errors.Is(res.Error, getErr) {
+		t.Errorf("EnsureInternalLoadBalancer() err = %v, want %v", res.Error, getErr)
+	}
+	if res.GCEResourceInError != annotations.ForwardingRuleIPv6Resource {
+		t.Errorf("EnsureInternalLoadBalancer() GCEResourceInError = %q, want %q", res.GCEResourceInError, annotations.ForwardingRuleIPv6Resource)
+	}
+	if res.Status != nil {
+		t.Errorf("EnsureInternalLoadBalancer() Status = %v, want nil", res.Status)
+	}
+	if !ipv4Reserved {
+		t.Fatalf("expected temporary IPv4 address %q to be reserved before IPv6 forwarding rule Get failed", ipv4FRName)
+	}
+	if addr, err := l4.cloud.GetRegionAddress(ipv4FRName, l4.cloud.Region()); !utils.IsNotFoundError(err) || addr != nil {
+		t.Errorf("temporary IPv4 address %q was not released on early return: addr=%v, err=%v", ipv4FRName, addr, err)
 	}
 }
