@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"k8s.io/client-go/rest"
@@ -45,6 +46,8 @@ import (
 const (
 	// Sleep interval to retry cloud client creation.
 	cloudClientRetryInterval = 10 * time.Second
+	// Env variable populated from metadata.annotations['components.gke.io/component-version'].
+	ingressVersionEnv = "INGRESS_VERSION"
 )
 
 // createAndValidateGCEClient creates a GCE cloud provider, configures rate limiting,
@@ -56,6 +59,7 @@ func createAndValidateGCEClient(configReader func() io.Reader, logger klog.Logge
 	}
 
 	cloud := provider.(*gce.Cloud)
+	setComputeServicesUserAgent(cloud.ComputeServices(), gceUserAgent())
 
 	// Configure GCE rate limiting
 	rl, err := ratelimit.NewGCERateLimiter(flags.F.GCERateLimit.Values(), flags.F.GCEOperationPollInterval, logger)
@@ -192,6 +196,33 @@ func generateConfigReaderFunc(config []byte) readerFunc {
 // ingressUserAgent returns l7controller/$VERSION ($GOOS/$GOARCH)
 func ingressUserAgent() string {
 	return fmt.Sprintf("%s/%s (%s/%s)", filepath.Base(os.Args[0]), version.Version, runtime.GOOS, runtime.GOARCH)
+}
+
+// gceUserAgent returns the User-Agent string for outgoing GCE Compute API requests.
+// When INGRESS_VERSION is set (injected via Downward API from the
+// components.gke.io/component-version pod annotation on GKE), it uses
+// gke-ingress-gce/<INGRESS_VERSION>; otherwise it falls back to ingress-gce/<version.Version>.
+func gceUserAgent() string {
+	if v := strings.TrimSpace(os.Getenv(ingressVersionEnv)); v != "" {
+		return fmt.Sprintf("gke-ingress-gce/%s", v)
+	}
+	return fmt.Sprintf("ingress-gce/%s", version.Version)
+}
+
+// setComputeServicesUserAgent sets the User-Agent on all underlying GCE Compute API clients.
+func setComputeServicesUserAgent(svcs *gce.Services, userAgent string) {
+	if svcs == nil {
+		return
+	}
+	if svcs.GA != nil {
+		svcs.GA.UserAgent = userAgent
+	}
+	if svcs.Beta != nil {
+		svcs.Beta.UserAgent = userAgent
+	}
+	if svcs.Alpha != nil {
+		svcs.Alpha.UserAgent = userAgent
+	}
 }
 
 // addIngressUserAgent updates the provided config with IngressUserAgent()
