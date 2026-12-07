@@ -518,7 +518,7 @@ func TestEnsureHealthCheck(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.desc, func(t *testing.T) {
 			fakeGCE := gce.NewFakeGCECloud(gce.DefaultTestClusterValues())
-			hcs := NewL4HealthChecks(fakeGCE, &record.FakeRecorder{}, klog.TODO(), true, false)
+			hcs := NewL4HealthChecks(fakeGCE, &record.FakeRecorder{}, klog.TODO(), true, true)
 
 			if tc.existingHC != nil {
 				err := hcs.hcProvider.Create(tc.existingHC)
@@ -736,7 +736,7 @@ func TestEnsureHealthCheckWithDualStackFirewalls(t *testing.T) {
 			if svcNetwork == nil {
 				svcNetwork = network.DefaultNetwork(fakeGCE)
 			}
-			hcs := NewL4HealthChecks(fakeGCE, &record.FakeRecorder{}, klog.TODO(), true, false)
+			hcs := NewL4HealthChecks(fakeGCE, &record.FakeRecorder{}, klog.TODO(), true, true)
 			if tc.existingHC != nil {
 				err := hcs.hcProvider.Create(tc.existingHC)
 				if err != nil {
@@ -901,7 +901,7 @@ func TestEnsureHealthCheckWithIPv6OnlyFirewalls(t *testing.T) {
 			createVMInstanceWithTag(t, fakeGCE, "k8s-test")
 			svcNetwork := network.DefaultNetwork(fakeGCE)
 
-			hcs := NewL4HealthChecks(fakeGCE, &record.FakeRecorder{}, klog.TODO(), true, false)
+			hcs := NewL4HealthChecks(fakeGCE, &record.FakeRecorder{}, klog.TODO(), true, true)
 			if tc.existingHC != nil {
 				err := hcs.hcProvider.Create(tc.existingHC)
 				if err != nil {

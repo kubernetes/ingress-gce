@@ -88,11 +88,12 @@ func NewL4HealthChecks(cloud *gce.Cloud, recorder record.EventRecorder, logger k
 // Fake creates instance of l4HealthChecks with independent lock. Use for test only.
 func Fake(cloud *gce.Cloud, recorder record.EventRecorder) *l4HealthChecks {
 	return &l4HealthChecks{
-		sharedResourcesLock: &sync.Mutex{},
-		cloud:               cloud,
-		recorder:            recorder,
-		hcProvider:          NewHealthChecks(cloud, meta.VersionGA, klog.TODO()),
-		useDenyFirewalls:    true,
+		sharedResourcesLock:        &sync.Mutex{},
+		cloud:                      cloud,
+		recorder:                   recorder,
+		hcProvider:                 NewHealthChecks(cloud, meta.VersionGA, klog.TODO()),
+		useDenyFirewalls:           true,
+		useLongIPv6HCFirewallNames: true,
 	}
 }
 
