@@ -43,10 +43,11 @@ func Update(client coreclient.CoreV1Interface, svc *v1.Service, newStatus *v1.Lo
 
 	if !lbStatusEqual || !lbConditionsEqual {
 		svcLogger.V(2).Info("Patching LoadBalancer status and Conditions", "newStatus", fmt.Sprintf("%+v", newStatus), "newConditions", fmt.Sprintf("%+v", newConditions))
-		return patch.PatchServiceStatus(client, svc, v1.ServiceStatus{
+		_, err := patch.PatchServiceStatus(client, svc, v1.ServiceStatus{
 			LoadBalancer: *newStatus,
 			Conditions:   mergedConditions,
 		})
+		return err
 	}
 	svcLogger.V(3).Info("Service status not changed, skipping patch for service")
 	return nil

@@ -79,7 +79,8 @@ func updateL4ResourcesAnnotations(ctx *context.ControllerContext, svc *v1.Servic
 		return nil
 	}
 	svcLogger.V(3).Info("Patching annotations of service")
-	return patch.PatchServiceObjectMetadata(ctx.KubeClient.CoreV1(), svc, *newObjectMeta)
+	_, err := patch.PatchServiceObjectMetadata(ctx.KubeClient.CoreV1(), svc, *newObjectMeta)
+	return err
 }
 
 // updateL4DualStackResourcesAnnotations checks if new annotations should be added to dual-stack service and patch service metadata if needed.
@@ -89,7 +90,8 @@ func updateL4DualStackResourcesAnnotations(ctx *context.ControllerContext, svc *
 		return nil
 	}
 	svcLogger.V(3).Info("Patching annotations of service")
-	return patch.PatchServiceObjectMetadata(ctx.KubeClient.CoreV1(), svc, *newObjectMeta)
+	_, err := patch.PatchServiceObjectMetadata(ctx.KubeClient.CoreV1(), svc, *newObjectMeta)
+	return err
 }
 
 func deleteAnnotation(ctx *context.ControllerContext, svc *v1.Service, annotationKey string, svcLogger klog.Logger) error {
@@ -99,7 +101,8 @@ func deleteAnnotation(ctx *context.ControllerContext, svc *v1.Service, annotatio
 	}
 	svcLogger.V(3).Info("Removing annotation from service", "annotationKey", annotationKey)
 	delete(newObjectMeta.Annotations, annotationKey)
-	return patch.PatchServiceObjectMetadata(ctx.KubeClient.CoreV1(), svc, *newObjectMeta)
+	_, err := patch.PatchServiceObjectMetadata(ctx.KubeClient.CoreV1(), svc, *newObjectMeta)
+	return err
 }
 
 // isHealthCheckDeleted checks if given health check exists in GCE

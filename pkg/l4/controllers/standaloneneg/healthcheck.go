@@ -125,7 +125,7 @@ func (c *Controller) updateExternalHealthCheckAnnotation(svc *v1.Service, addrs 
 		newObjectMeta.Annotations[annotations.ExternalHealthCheckKey] = newValue
 	}
 	svcLogger.V(3).Info("Updating external health check annotation of service", "annotationKey", annotations.ExternalHealthCheckKey, "addresses", addrs)
-	if err := patch.PatchServiceObjectMetadata(c.ctx.KubeClient.CoreV1(), svc, *newObjectMeta); err != nil {
+	if _, err := patch.PatchServiceObjectMetadata(c.ctx.KubeClient.CoreV1(), svc, *newObjectMeta); err != nil {
 		return false, err
 	}
 	return true, nil
