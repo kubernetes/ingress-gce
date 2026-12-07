@@ -6,6 +6,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	providerconfig "k8s.io/ingress-gce/pkg/apis/providerconfig/v1"
 	"k8s.io/ingress-gce/pkg/multiproject/common/finalizer"
@@ -555,5 +556,159 @@ func TestManagerStartClearsDeletingMap(t *testing.T) {
 
 	if exists {
 		t.Error("Expected tenant to be removed from deleting map after starting controllers again")
+	}
+}
+
+func TestManagerStartReAddsMissingFinalizerWhenAlreadyRunning(t *testing.T) {
+	ctx := context.TODO()
+	logger, _ := ktesting.NewTestContext(t)
+	client := providerconfigclient.NewSimpleClientset()
+	mockStarter := newMockControllerStarter()
+
+	const (
+		finalizerName  = "multiproject.networking.gke.io/neg-cleanup"
+		otherFinalizer = "multiproject.networking.gke.io/ccm-cleanup"
+	)
+	manager := newManager(client, finalizerName, mockStarter, logger)
+	pc := createTestProviderConfig("test-pc-restore")
+	if _, err := client.CloudV1().ProviderConfigs().Create(ctx, pc, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("Create(%q) failed: %v", pc.Name, err)
+	}
+	if err := manager.StartControllersForProviderConfig(pc); err != nil {
+		t.Fatalf("initial StartControllersForProviderConfig(%q) failed: %v", pc.Name, err)
+	}
+
+	strippedPC := pc.DeepCopy()
+	strippedPC.Finalizers = []string{otherFinalizer}
+	if _, err := client.CloudV1().ProviderConfigs().Update(ctx, strippedPC, metav1.UpdateOptions{}); err != nil {
+		t.Fatalf("Update(%q) failed: %v", pc.Name, err)
+	}
+
+	if err := manager.StartControllersForProviderConfig(strippedPC); err != nil {
+		t.Fatalf("second StartControllersForProviderConfig(%q) failed: %v", pc.Name, err)
+	}
+	if got := mockStarter.getStartCallCount(); got != 1 {
+		t.Errorf("getStartCallCount() = %d, want 1", got)
+	}
+	gotPC, err := client.CloudV1().ProviderConfigs().Get(ctx, pc.Name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("Get(%q) failed: %v", pc.Name, err)
+	}
+	want := []string{otherFinalizer, finalizerName}
+	if diff := cmp.Diff(want, gotPC.Finalizers); diff != "" {
+		t.Errorf("finalizers mismatch (-want +got):\n%s", diff)
+	}
+}
+
+func TestManagerStartSkipsTerminatingOnServer(t *testing.T) {
+	ctx := context.TODO()
+	logger, _ := ktesting.NewTestContext(t)
+	client := providerconfigclient.NewSimpleClientset()
+	mockStarter := newMockControllerStarter()
+
+	const (
+		finalizerName  = "multiproject.networking.gke.io/neg-cleanup"
+		otherFinalizer = "multiproject.networking.gke.io/ccm-cleanup"
+	)
+	manager := newManager(client, finalizerName, mockStarter, logger)
+
+	now := metav1.Now()
+	serverPC := createTestProviderConfig("test-pc-terminating-start")
+	serverPC.Finalizers = []string{otherFinalizer}
+	serverPC.DeletionTimestamp = &now
+	if _, err := client.CloudV1().ProviderConfigs().Create(ctx, serverPC, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("Create(%q) failed: %v", serverPC.Name, err)
+	}
+
+	stalePC := createTestProviderConfig(serverPC.Name)
+	if err := manager.StartControllersForProviderConfig(stalePC); err != nil {
+		t.Fatalf("StartControllersForProviderConfig(%q) = %v, want nil", stalePC.Name, err)
+	}
+	if got := mockStarter.getStartCallCount(); got != 0 {
+		t.Errorf("getStartCallCount() = %d, want 0", got)
+	}
+	if _, exists := manager.controllers.Get(stalePC.Name); exists {
+		t.Errorf("controller map entry should not remain for terminating ProviderConfig")
+	}
+	gotPC, err := client.CloudV1().ProviderConfigs().Get(ctx, serverPC.Name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("Get(%q) failed: %v", serverPC.Name, err)
+	}
+	if diff := cmp.Diff([]string{otherFinalizer}, gotPC.Finalizers); diff != "" {
+		t.Errorf("finalizers mismatch (-want +got):\n%s", diff)
+	}
+}
+
+func TestManagerStartSkipsRestoringFinalizerWhenTerminatingOnServer(t *testing.T) {
+	ctx := context.TODO()
+	logger, _ := ktesting.NewTestContext(t)
+	client := providerconfigclient.NewSimpleClientset()
+	mockStarter := newMockControllerStarter()
+
+	const (
+		finalizerName  = "multiproject.networking.gke.io/neg-cleanup"
+		otherFinalizer = "multiproject.networking.gke.io/ccm-cleanup"
+	)
+	manager := newManager(client, finalizerName, mockStarter, logger)
+
+	pc := createTestProviderConfig("test-pc-terminating-restore")
+	if _, err := client.CloudV1().ProviderConfigs().Create(ctx, pc, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("Create(%q) failed: %v", pc.Name, err)
+	}
+	if err := manager.StartControllersForProviderConfig(pc); err != nil {
+		t.Fatalf("initial StartControllersForProviderConfig(%q) failed: %v", pc.Name, err)
+	}
+
+	now := metav1.Now()
+	terminatingPC := pc.DeepCopy()
+	terminatingPC.Finalizers = []string{otherFinalizer}
+	terminatingPC.DeletionTimestamp = &now
+	if _, err := client.CloudV1().ProviderConfigs().Update(ctx, terminatingPC, metav1.UpdateOptions{}); err != nil {
+		t.Fatalf("Update(%q) failed: %v", pc.Name, err)
+	}
+
+	stalePC := createTestProviderConfig(pc.Name)
+	stalePC.Finalizers = []string{otherFinalizer}
+	if err := manager.StartControllersForProviderConfig(stalePC); err != nil {
+		t.Fatalf("second StartControllersForProviderConfig(%q) = %v, want nil", pc.Name, err)
+	}
+	if got := mockStarter.getStartCallCount(); got != 1 {
+		t.Errorf("getStartCallCount() = %d, want 1", got)
+	}
+	gotPC, err := client.CloudV1().ProviderConfigs().Get(ctx, pc.Name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("Get(%q) failed: %v", pc.Name, err)
+	}
+	if diff := cmp.Diff([]string{otherFinalizer}, gotPC.Finalizers); diff != "" {
+		t.Errorf("finalizers mismatch (-want +got):\n%s", diff)
+	}
+}
+
+func TestManagerStartFailurePreservesFinalizerAlreadyOnServer(t *testing.T) {
+	ctx := context.TODO()
+	logger, _ := ktesting.NewTestContext(t)
+	client := providerconfigclient.NewSimpleClientset()
+	mockStarter := newMockControllerStarter()
+	mockStarter.shouldFailStart = true
+
+	const finalizerName = "multiproject.networking.gke.io/neg-cleanup"
+	manager := newManager(client, finalizerName, mockStarter, logger)
+
+	serverPC := createTestProviderConfig("test-pc-stale-existing")
+	serverPC.Finalizers = []string{finalizerName}
+	if _, err := client.CloudV1().ProviderConfigs().Create(ctx, serverPC, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("Create(%q) failed: %v", serverPC.Name, err)
+	}
+
+	stalePC := createTestProviderConfig(serverPC.Name)
+	if err := manager.StartControllersForProviderConfig(stalePC); err == nil {
+		t.Fatalf("StartControllersForProviderConfig(%q) = nil, want error", stalePC.Name)
+	}
+	gotPC, err := client.CloudV1().ProviderConfigs().Get(ctx, serverPC.Name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("Get(%q) failed: %v", serverPC.Name, err)
+	}
+	if diff := cmp.Diff([]string{finalizerName}, gotPC.Finalizers); diff != "" {
+		t.Errorf("finalizers mismatch (-want +got):\n%s", diff)
 	}
 }
