@@ -1186,12 +1186,12 @@ func TestGetHCFirewallSourceRangesWithFlags(t *testing.T) {
 	flags.F.OverrideL4NetLBHealthCheckSourceCIDRs = ""
 }
 
-// longIPv6HCSvcName is a Service name long enough for the truncated and hashed IPv6 health
+// longIPv6HCSvcName is a Service name long enough for the truncated and long IPv6 health
 // check firewall names to differ (the truncated name loses the namespace/name hash).
 const longIPv6HCSvcName = "extremely-long-name-that-has-a-different-ending-that-gets-truncated"
 
 // newIPv6HCFirewallTestEnv returns a fake GCE cloud and a long-named ILB Service with
-// ETP=Local, for which the truncated and hashed IPv6 health check firewall names differ.
+// ETP=Local, for which the truncated and long IPv6 health check firewall names differ.
 func newIPv6HCFirewallTestEnv(t *testing.T, vals gce.TestClusterValues) (*gce.Cloud, *corev1.Service) {
 	t.Helper()
 	fakeGCE := gce.NewFakeGCECloud(vals)
@@ -1220,16 +1220,16 @@ func newXPNIPv6HCFirewallTestEnv(t *testing.T) (*gce.Cloud, *corev1.Service) {
 	return newIPv6HCFirewallTestEnv(t, vals)
 }
 
-// ipv6HCFirewallNames returns the truncated and hashed IPv6 health check firewall names of
+// ipv6HCFirewallNames returns the truncated and long IPv6 health check firewall names of
 // svc, failing the test if they are equal.
-func ipv6HCFirewallNames(t *testing.T, l4Namer namer.L4ResourcesNamer, svc *corev1.Service) (truncated, hashed string) {
+func ipv6HCFirewallNames(t *testing.T, l4Namer namer.L4ResourcesNamer, svc *corev1.Service) (truncated, long string) {
 	t.Helper()
 	truncated = l4Namer.L4IPv6HealthCheckFirewall(svc.Namespace, svc.Name, false)
-	hashed = l4Namer.L4IPv6HealthCheckFirewallLong(svc.Namespace, svc.Name, false)
-	if truncated == hashed {
-		t.Fatalf("test requires different truncated and hashed names, got %q for both", truncated)
+	long = l4Namer.L4IPv6HealthCheckFirewallLong(svc.Namespace, svc.Name, false)
+	if truncated == long {
+		t.Fatalf("test requires different truncated and long names, got %q for both", truncated)
 	}
-	return truncated, hashed
+	return truncated, long
 }
 
 func ensureIPv6OnlyHC(hcs *l4HealthChecks, l4Namer namer.L4ResourcesNamer, svc *corev1.Service, fakeGCE *gce.Cloud) *EnsureHealthCheckResult {
@@ -1241,14 +1241,14 @@ func deleteIPv6OnlyHC(hcs *l4HealthChecks, l4Namer namer.L4ResourcesNamer, svc *
 	return hcs.DeleteHealthCheckWithDualStackFirewalls(svc, l4Namer, false, meta.Global, utils.ILB, klog.TODO())
 }
 
-// syncIPv6HCFirewall syncs svc with hashed IPv6 health check firewall names enabled or
+// syncIPv6HCFirewall syncs svc with long IPv6 health check firewall names enabled or
 // disabled, which creates the rule named with that naming schema the way the controller
 // does.
-func syncIPv6HCFirewall(t *testing.T, fakeGCE *gce.Cloud, l4Namer namer.L4ResourcesNamer, svc *corev1.Service, useHashedNames bool) {
+func syncIPv6HCFirewall(t *testing.T, fakeGCE *gce.Cloud, l4Namer namer.L4ResourcesNamer, svc *corev1.Service, useLongNames bool) {
 	t.Helper()
-	hcs := NewL4HealthChecks(fakeGCE, &record.FakeRecorder{}, klog.TODO(), true, useHashedNames)
+	hcs := NewL4HealthChecks(fakeGCE, &record.FakeRecorder{}, klog.TODO(), true, useLongNames)
 	if res := ensureIPv6OnlyHC(hcs, l4Namer, svc, fakeGCE); res.Err != nil {
-		t.Fatalf("sync of %s with useHashedNames=%t: err=%v", svc.Name, useHashedNames, res.Err)
+		t.Fatalf("sync of %s with useLongNames=%t: err=%v", svc.Name, useLongNames, res.Err)
 	}
 }
 
@@ -1355,17 +1355,17 @@ func TestEnsureHealthCheckIPv6FirewallNoOtherRule(t *testing.T) {
 	l4Namer := namer.NewL4Namer("test", namer.NewNamer("testCluster", "testFirewall", klog.TODO()))
 
 	for _, tc := range []struct {
-		desc           string
-		useHashedNames bool
+		desc         string
+		useLongNames bool
 	}{
 		{desc: "truncated names"},
-		{desc: "hashed names", useHashedNames: true},
+		{desc: "long names", useLongNames: true},
 	} {
 		t.Run(tc.desc, func(t *testing.T) {
 			t.Parallel()
 			fakeGCE, svc := newIPv6HCFirewallTestEnv(t, gce.DefaultTestClusterValues())
 			deletes := recordFirewallDeletes(fakeGCE)
-			hcs := NewL4HealthChecks(fakeGCE, &record.FakeRecorder{}, klog.TODO(), true, tc.useHashedNames)
+			hcs := NewL4HealthChecks(fakeGCE, &record.FakeRecorder{}, klog.TODO(), true, tc.useLongNames)
 			wantFwName := hcs.ipv6HealthCheckFirewallName(l4Namer, svc, false)
 
 			result := ensureIPv6OnlyHC(hcs, l4Namer, svc, fakeGCE)
@@ -1383,14 +1383,14 @@ func TestEnsureHealthCheckIPv6FirewallNoOtherRule(t *testing.T) {
 	}
 }
 
-// TestEnsureHealthCheckIPv6FirewallMigratesToHashedName verifies that enabling hashed names
-// migrates the rule in a single sync: the hashed rule is ensured, then the truncated rule is
+// TestEnsureHealthCheckIPv6FirewallMigratesToLongName verifies that enabling long names
+// migrates the rule in a single sync: the long-name rule is ensured, then the truncated rule is
 // deleted. A second sync issues no DELETE.
-func TestEnsureHealthCheckIPv6FirewallMigratesToHashedName(t *testing.T) {
+func TestEnsureHealthCheckIPv6FirewallMigratesToLongName(t *testing.T) {
 	t.Parallel()
 	l4Namer := namer.NewL4Namer("test", namer.NewNamer("testCluster", "testFirewall", klog.TODO()))
 	fakeGCE, svc := newIPv6HCFirewallTestEnv(t, gce.DefaultTestClusterValues())
-	truncatedFwName, hashedFwName := ipv6HCFirewallNames(t, l4Namer, svc)
+	truncatedFwName, longFwName := ipv6HCFirewallNames(t, l4Namer, svc)
 	syncIPv6HCFirewall(t, fakeGCE, l4Namer, svc, false)
 	deletes := recordFirewallDeletes(fakeGCE)
 	hcs := NewL4HealthChecks(fakeGCE, &record.FakeRecorder{}, klog.TODO(), true, true)
@@ -1399,10 +1399,10 @@ func TestEnsureHealthCheckIPv6FirewallMigratesToHashedName(t *testing.T) {
 	if result.Err != nil {
 		t.Fatalf("EnsureHealthCheckWithDualStackFirewalls() err=%v", result.Err)
 	}
-	if result.HCFirewallRuleIPv6Name != hashedFwName {
-		t.Errorf("HCFirewallRuleIPv6Name = %q, want %q", result.HCFirewallRuleIPv6Name, hashedFwName)
+	if result.HCFirewallRuleIPv6Name != longFwName {
+		t.Errorf("HCFirewallRuleIPv6Name = %q, want %q", result.HCFirewallRuleIPv6Name, longFwName)
 	}
-	assertFirewallRules(t, fakeGCE, hashedFwName)
+	assertFirewallRules(t, fakeGCE, longFwName)
 	if diff := cmp.Diff([]string{truncatedFwName}, deletes.names); diff != "" {
 		t.Errorf("deleted firewalls diff (-want +got):\n%s", diff)
 	}
@@ -1416,14 +1416,14 @@ func TestEnsureHealthCheckIPv6FirewallMigratesToHashedName(t *testing.T) {
 	}
 }
 
-// TestEnsureHealthCheckIPv6FirewallRollsBackToTruncatedName verifies that disabling hashed
-// names rolls the rule back in a single sync: the truncated rule is ensured, then the hashed
-// rule is deleted. A second sync issues no DELETE.
+// TestEnsureHealthCheckIPv6FirewallRollsBackToTruncatedName verifies that disabling long
+// names rolls the rule back in a single sync: the truncated rule is ensured, then the
+// long-name rule is deleted. A second sync issues no DELETE.
 func TestEnsureHealthCheckIPv6FirewallRollsBackToTruncatedName(t *testing.T) {
 	t.Parallel()
 	l4Namer := namer.NewL4Namer("test", namer.NewNamer("testCluster", "testFirewall", klog.TODO()))
 	fakeGCE, svc := newIPv6HCFirewallTestEnv(t, gce.DefaultTestClusterValues())
-	truncatedFwName, hashedFwName := ipv6HCFirewallNames(t, l4Namer, svc)
+	truncatedFwName, longFwName := ipv6HCFirewallNames(t, l4Namer, svc)
 	syncIPv6HCFirewall(t, fakeGCE, l4Namer, svc, true)
 	deletes := recordFirewallDeletes(fakeGCE)
 	hcs := NewL4HealthChecks(fakeGCE, &record.FakeRecorder{}, klog.TODO(), true, false)
@@ -1436,7 +1436,7 @@ func TestEnsureHealthCheckIPv6FirewallRollsBackToTruncatedName(t *testing.T) {
 		t.Errorf("HCFirewallRuleIPv6Name = %q, want %q", result.HCFirewallRuleIPv6Name, truncatedFwName)
 	}
 	assertFirewallRules(t, fakeGCE, truncatedFwName)
-	if diff := cmp.Diff([]string{hashedFwName}, deletes.names); diff != "" {
+	if diff := cmp.Diff([]string{longFwName}, deletes.names); diff != "" {
 		t.Errorf("deleted firewalls diff (-want +got):\n%s", diff)
 	}
 
@@ -1450,7 +1450,7 @@ func TestEnsureHealthCheckIPv6FirewallRollsBackToTruncatedName(t *testing.T) {
 }
 
 // TestEnsureHealthCheckIPv6FirewallCollidingServices verifies that two Services whose
-// truncated IPv6 health check firewall names collide get distinct hashed firewall rules
+// truncated IPv6 health check firewall names collide get distinct long-name firewall rules
 // allowing their respective HealthCheckNodePorts, and that the colliding rule is deleted.
 func TestEnsureHealthCheckIPv6FirewallCollidingServices(t *testing.T) {
 	t.Parallel()
@@ -1461,13 +1461,13 @@ func TestEnsureHealthCheckIPv6FirewallCollidingServices(t *testing.T) {
 	svcB.UID = types.UID("2")
 	svcB.Spec.HealthCheckNodePort = 5678
 
-	truncatedFwName, hashedFwNameA := ipv6HCFirewallNames(t, l4Namer, svcA)
+	truncatedFwName, longFwNameA := ipv6HCFirewallNames(t, l4Namer, svcA)
 	if got := l4Namer.L4IPv6HealthCheckFirewall(svcB.Namespace, svcB.Name, false); got != truncatedFwName {
 		t.Fatalf("expected svcA and svcB to collide on truncated firewall name %q, got %q", truncatedFwName, got)
 	}
-	hashedFwNameB := l4Namer.L4IPv6HealthCheckFirewallLong(svcB.Namespace, svcB.Name, false)
-	if hashedFwNameA == hashedFwNameB {
-		t.Fatalf("expected distinct hashed names for svcA and svcB, got %q", hashedFwNameA)
+	longFwNameB := l4Namer.L4IPv6HealthCheckFirewallLong(svcB.Namespace, svcB.Name, false)
+	if longFwNameA == longFwNameB {
+		t.Fatalf("expected distinct long names for svcA and svcB, got %q", longFwNameA)
 	}
 	// With truncated names both Services share one rule, which allows the port of the
 	// Service synced last.
@@ -1481,8 +1481,8 @@ func TestEnsureHealthCheckIPv6FirewallCollidingServices(t *testing.T) {
 		}
 	}
 
-	assertFirewallRules(t, fakeGCE, hashedFwNameA, hashedFwNameB)
-	for fwName, port := range map[string]string{hashedFwNameA: "1234", hashedFwNameB: "5678"} {
+	assertFirewallRules(t, fakeGCE, longFwNameA, longFwNameB)
+	for fwName, port := range map[string]string{longFwNameA: "1234", longFwNameB: "5678"} {
 		fw, err := fakeGCE.GetFirewall(fwName)
 		if err != nil {
 			t.Fatalf("GetFirewall(%q) err=%v", fwName, err)
@@ -1496,7 +1496,7 @@ func TestEnsureHealthCheckIPv6FirewallCollidingServices(t *testing.T) {
 
 // TestEnsureHealthCheckIPv6FirewallCleanupRetriesAfterError verifies that a failing cleanup
 // of the truncated rule fails the sync with the IPv6 health check firewall as the resource
-// in error after the hashed rule has been ensured, and that the next sync completes the
+// in error after the long-name rule has been ensured, and that the next sync completes the
 // migration.
 func TestEnsureHealthCheckIPv6FirewallCleanupRetriesAfterError(t *testing.T) {
 	t.Parallel()
@@ -1512,7 +1512,7 @@ func TestEnsureHealthCheckIPv6FirewallCleanupRetriesAfterError(t *testing.T) {
 		t.Run(tc.desc, func(t *testing.T) {
 			t.Parallel()
 			fakeGCE, svc := newIPv6HCFirewallTestEnv(t, gce.DefaultTestClusterValues())
-			truncatedFwName, hashedFwName := ipv6HCFirewallNames(t, l4Namer, svc)
+			truncatedFwName, longFwName := ipv6HCFirewallNames(t, l4Namer, svc)
 			syncIPv6HCFirewall(t, fakeGCE, l4Namer, svc, false)
 			tc.failOnce(fakeGCE, truncatedFwName)
 			hcs := NewL4HealthChecks(fakeGCE, &record.FakeRecorder{}, klog.TODO(), true, true)
@@ -1524,16 +1524,16 @@ func TestEnsureHealthCheckIPv6FirewallCleanupRetriesAfterError(t *testing.T) {
 			if result.GceResourceInError != annotations.FirewallForHealthcheckIPv6Resource {
 				t.Errorf("GceResourceInError = %q, want %q", result.GceResourceInError, annotations.FirewallForHealthcheckIPv6Resource)
 			}
-			assertFirewallRules(t, fakeGCE, hashedFwName, truncatedFwName)
+			assertFirewallRules(t, fakeGCE, longFwName, truncatedFwName)
 
 			result = ensureIPv6OnlyHC(hcs, l4Namer, svc, fakeGCE)
 			if result.Err != nil {
 				t.Fatalf("retry EnsureHealthCheckWithDualStackFirewalls() err=%v", result.Err)
 			}
-			if result.HCFirewallRuleIPv6Name != hashedFwName {
-				t.Errorf("HCFirewallRuleIPv6Name = %q, want %q", result.HCFirewallRuleIPv6Name, hashedFwName)
+			if result.HCFirewallRuleIPv6Name != longFwName {
+				t.Errorf("HCFirewallRuleIPv6Name = %q, want %q", result.HCFirewallRuleIPv6Name, longFwName)
 			}
-			assertFirewallRules(t, fakeGCE, hashedFwName)
+			assertFirewallRules(t, fakeGCE, longFwName)
 		})
 	}
 }
@@ -1546,18 +1546,18 @@ func TestDeleteHealthCheckIPv6FirewallDeletesOtherRule(t *testing.T) {
 	l4Namer := namer.NewL4Namer("test", namer.NewNamer("testCluster", "testFirewall", klog.TODO()))
 
 	for _, tc := range []struct {
-		desc           string
-		useHashedNames bool
+		desc         string
+		useLongNames bool
 	}{
-		{desc: "hashed names, truncated rule left behind", useHashedNames: true},
-		{desc: "truncated names, hashed rule left behind", useHashedNames: false},
+		{desc: "long names, truncated rule left behind", useLongNames: true},
+		{desc: "truncated names, long-name rule left behind", useLongNames: false},
 	} {
 		t.Run(tc.desc, func(t *testing.T) {
 			t.Parallel()
 			fakeGCE, svc := newIPv6HCFirewallTestEnv(t, gce.DefaultTestClusterValues())
-			syncIPv6HCFirewall(t, fakeGCE, l4Namer, svc, !tc.useHashedNames)
+			syncIPv6HCFirewall(t, fakeGCE, l4Namer, svc, !tc.useLongNames)
 			deletes := recordFirewallDeletes(fakeGCE)
-			hcs := NewL4HealthChecks(fakeGCE, &record.FakeRecorder{}, klog.TODO(), true, tc.useHashedNames)
+			hcs := NewL4HealthChecks(fakeGCE, &record.FakeRecorder{}, klog.TODO(), true, tc.useLongNames)
 			fwName := hcs.ipv6HealthCheckFirewallName(l4Namer, svc, false)
 			otherFwName := hcs.otherSchemaIPv6HealthCheckFirewallName(l4Namer, svc, false)
 
@@ -1584,7 +1584,7 @@ func TestDeleteHealthCheckIPv6FirewallSkipsMissingOtherRule(t *testing.T) {
 	t.Parallel()
 	l4Namer := namer.NewL4Namer("test", namer.NewNamer("testCluster", "testFirewall", klog.TODO()))
 	fakeGCE, svc := newIPv6HCFirewallTestEnv(t, gce.DefaultTestClusterValues())
-	_, hashedFwName := ipv6HCFirewallNames(t, l4Namer, svc)
+	_, longFwName := ipv6HCFirewallNames(t, l4Namer, svc)
 	syncIPv6HCFirewall(t, fakeGCE, l4Namer, svc, true)
 	deletes := recordFirewallDeletes(fakeGCE)
 	hcs := NewL4HealthChecks(fakeGCE, &record.FakeRecorder{}, klog.TODO(), true, true)
@@ -1594,21 +1594,21 @@ func TestDeleteHealthCheckIPv6FirewallSkipsMissingOtherRule(t *testing.T) {
 	}
 	assertFirewallRules(t, fakeGCE)
 	ipv4FwName := l4Namer.L4HealthCheckFirewall(svc.Namespace, svc.Name, false)
-	if diff := cmp.Diff([]string{ipv4FwName, hashedFwName}, deletes.names); diff != "" {
+	if diff := cmp.Diff([]string{ipv4FwName, longFwName}, deletes.names); diff != "" {
 		t.Errorf("deleted firewalls diff (-want +got):\n%s", diff)
 	}
 }
 
 // TestDeleteHealthCheckIPv6FirewallShortNameSkipsOtherRuleLookup verifies that deleting a
-// Service whose truncated and hashed names are equal doesn't look up a rule with the other
+// Service whose truncated and long names are equal doesn't look up a rule with the other
 // naming schema.
 func TestDeleteHealthCheckIPv6FirewallShortNameSkipsOtherRuleLookup(t *testing.T) {
 	t.Parallel()
 	l4Namer := namer.NewL4Namer("test", namer.NewNamer("testCluster", "testFirewall", klog.TODO()))
 	fakeGCE, svc := newIPv6HCFirewallTestEnv(t, gce.DefaultTestClusterValues())
 	svc.Name = "short-name"
-	if truncated, hashed := l4Namer.L4IPv6HealthCheckFirewall(svc.Namespace, svc.Name, false), l4Namer.L4IPv6HealthCheckFirewallLong(svc.Namespace, svc.Name, false); truncated != hashed {
-		t.Fatalf("test requires equal truncated and hashed names, got %q and %q", truncated, hashed)
+	if truncated, long := l4Namer.L4IPv6HealthCheckFirewall(svc.Namespace, svc.Name, false), l4Namer.L4IPv6HealthCheckFirewallLong(svc.Namespace, svc.Name, false); truncated != long {
+		t.Fatalf("test requires equal truncated and long names, got %q and %q", truncated, long)
 	}
 	syncIPv6HCFirewall(t, fakeGCE, l4Namer, svc, true)
 	var gets []string
@@ -1692,20 +1692,20 @@ func TestEnsureHealthCheckIPv6FirewallOnXPNKeepsOtherRuleUntilCreated(t *testing
 	l4Namer := namer.NewL4Namer("test", namer.NewNamer("testCluster", "testFirewall", klog.TODO()))
 
 	for _, tc := range []struct {
-		desc           string
-		useHashedNames bool
+		desc         string
+		useLongNames bool
 	}{
-		{desc: "migration to hashed names", useHashedNames: true},
-		{desc: "rollback to truncated names", useHashedNames: false},
+		{desc: "migration to long names", useLongNames: true},
+		{desc: "rollback to truncated names", useLongNames: false},
 	} {
 		t.Run(tc.desc, func(t *testing.T) {
 			t.Parallel()
 			fakeGCE, svc := newXPNIPv6HCFirewallTestEnv(t)
-			syncIPv6HCFirewall(t, fakeGCE, l4Namer, svc, !tc.useHashedNames)
+			syncIPv6HCFirewall(t, fakeGCE, l4Namer, svc, !tc.useLongNames)
 			forbidFirewallInsertAndPatch(fakeGCE)
 			deletes := recordFirewallDeletes(fakeGCE)
 			recorder := record.NewFakeRecorder(100)
-			hcs := NewL4HealthChecks(fakeGCE, recorder, klog.TODO(), true, tc.useHashedNames)
+			hcs := NewL4HealthChecks(fakeGCE, recorder, klog.TODO(), true, tc.useLongNames)
 			fwName := hcs.ipv6HealthCheckFirewallName(l4Namer, svc, false)
 			otherFwName := hcs.otherSchemaIPv6HealthCheckFirewallName(l4Namer, svc, false)
 
@@ -1726,16 +1726,16 @@ func TestEnsureHealthCheckIPv6FirewallOnXPNKeepsOtherRuleUntilCreated(t *testing
 }
 
 // TestEnsureHealthCheckIPv6FirewallOnXPNDeletesOtherRuleOnceCreated verifies that once the
-// security admin has created the hashed rule, the sync deletes the truncated rule even
-// though it can't patch the hashed rule itself (an XPN event asks for the update).
+// security admin has created the long-name rule, the sync deletes the truncated rule even
+// though it can't patch the long-name rule itself (an XPN event asks for the update).
 func TestEnsureHealthCheckIPv6FirewallOnXPNDeletesOtherRuleOnceCreated(t *testing.T) {
 	t.Parallel()
 	l4Namer := namer.NewL4Namer("test", namer.NewNamer("testCluster", "testFirewall", klog.TODO()))
 	fakeGCE, svc := newXPNIPv6HCFirewallTestEnv(t)
-	truncatedFwName, hashedFwName := ipv6HCFirewallNames(t, l4Namer, svc)
+	truncatedFwName, longFwName := ipv6HCFirewallNames(t, l4Namer, svc)
 	syncIPv6HCFirewall(t, fakeGCE, l4Namer, svc, false)
-	// The hashed rule created by the admin allows a stale port, so the sync needs to patch it.
-	createIPv6HCFirewallAsSecurityAdmin(t, fakeGCE, hashedFwName, "9999")
+	// The long-name rule created by the admin allows a stale port, so the sync needs to patch it.
+	createIPv6HCFirewallAsSecurityAdmin(t, fakeGCE, longFwName, "9999")
 	forbidFirewallInsertAndPatch(fakeGCE)
 	deletes := recordFirewallDeletes(fakeGCE)
 	recorder := record.NewFakeRecorder(100)
@@ -1745,24 +1745,24 @@ func TestEnsureHealthCheckIPv6FirewallOnXPNDeletesOtherRuleOnceCreated(t *testin
 	if result.Err != nil {
 		t.Fatalf("EnsureHealthCheckWithDualStackFirewalls() err=%v", result.Err)
 	}
-	assertFirewallRules(t, fakeGCE, hashedFwName)
+	assertFirewallRules(t, fakeGCE, longFwName)
 	if diff := cmp.Diff([]string{truncatedFwName}, deletes.names); diff != "" {
 		t.Errorf("deleted firewalls diff (-want +got):\n%s", diff)
 	}
-	assertXPNEvents(t, drainEvents(recorder), []string{"update " + hashedFwName})
+	assertXPNEvents(t, drainEvents(recorder), []string{"update " + longFwName})
 }
 
 // TestEnsureHealthCheckIPv6FirewallOnXPNForbiddenDeleteRaisesEvent verifies that when the
-// hashed rule exists but DELETE is forbidden, the sync still succeeds and raises an XPN
+// long-name rule exists but DELETE is forbidden, the sync still succeeds and raises an XPN
 // event asking the security admin to delete the truncated rule.
 func TestEnsureHealthCheckIPv6FirewallOnXPNForbiddenDeleteRaisesEvent(t *testing.T) {
 	t.Parallel()
 	l4Namer := namer.NewL4Namer("test", namer.NewNamer("testCluster", "testFirewall", klog.TODO()))
 	fakeGCE, svc := newXPNIPv6HCFirewallTestEnv(t)
-	truncatedFwName, hashedFwName := ipv6HCFirewallNames(t, l4Namer, svc)
+	truncatedFwName, longFwName := ipv6HCFirewallNames(t, l4Namer, svc)
 	syncIPv6HCFirewall(t, fakeGCE, l4Namer, svc, false)
-	// The hashed rule created by the admin allows a stale port, so the sync needs to patch it.
-	createIPv6HCFirewallAsSecurityAdmin(t, fakeGCE, hashedFwName, "9999")
+	// The long-name rule created by the admin allows a stale port, so the sync needs to patch it.
+	createIPv6HCFirewallAsSecurityAdmin(t, fakeGCE, longFwName, "9999")
 	forbidFirewallInsertAndPatch(fakeGCE)
 	deletes := recordFirewallDeletes(fakeGCE)
 	forbidFirewallDeletes(deletes)
@@ -1773,11 +1773,11 @@ func TestEnsureHealthCheckIPv6FirewallOnXPNForbiddenDeleteRaisesEvent(t *testing
 	if result.Err != nil {
 		t.Fatalf("EnsureHealthCheckWithDualStackFirewalls() err=%v", result.Err)
 	}
-	assertFirewallRules(t, fakeGCE, hashedFwName, truncatedFwName)
+	assertFirewallRules(t, fakeGCE, longFwName, truncatedFwName)
 	if diff := cmp.Diff([]string{truncatedFwName}, deletes.names); diff != "" {
 		t.Errorf("deleted firewalls diff (-want +got):\n%s", diff)
 	}
-	assertXPNEvents(t, drainEvents(recorder), []string{"update " + hashedFwName, "delete " + truncatedFwName})
+	assertXPNEvents(t, drainEvents(recorder), []string{"update " + longFwName, "delete " + truncatedFwName})
 }
 
 // TestDeleteHealthCheckIPv6FirewallOnXPNRaisesEventPerRule verifies that on a Shared VPC
@@ -1787,7 +1787,7 @@ func TestDeleteHealthCheckIPv6FirewallOnXPNRaisesEventPerRule(t *testing.T) {
 	t.Parallel()
 	l4Namer := namer.NewL4Namer("test", namer.NewNamer("testCluster", "testFirewall", klog.TODO()))
 	fakeGCE, svc := newXPNIPv6HCFirewallTestEnv(t)
-	truncatedFwName, hashedFwName := ipv6HCFirewallNames(t, l4Namer, svc)
+	truncatedFwName, longFwName := ipv6HCFirewallNames(t, l4Namer, svc)
 	syncIPv6HCFirewall(t, fakeGCE, l4Namer, svc, false)
 	deletes := recordFirewallDeletes(fakeGCE)
 	forbidFirewallDeletes(deletes)
@@ -1802,7 +1802,7 @@ func TestDeleteHealthCheckIPv6FirewallOnXPNRaisesEventPerRule(t *testing.T) {
 		t.Errorf("DeleteHealthCheckWithDualStackFirewalls() resource in error = %q, want none", resourceInError)
 	}
 	ipv4FwName := l4Namer.L4HealthCheckFirewall(svc.Namespace, svc.Name, false)
-	assertXPNEvents(t, drainEvents(recorder), []string{"delete " + ipv4FwName, "delete " + hashedFwName, "delete " + truncatedFwName})
+	assertXPNEvents(t, drainEvents(recorder), []string{"delete " + ipv4FwName, "delete " + longFwName, "delete " + truncatedFwName})
 }
 
 // assertXPNEvents checks that events are exactly XPN events asking the security admin to

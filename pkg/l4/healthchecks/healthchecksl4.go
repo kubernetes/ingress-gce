@@ -67,20 +67,21 @@ type l4HealthChecks struct {
 	cloud               *gce.Cloud
 	recorder            record.EventRecorder
 	useDenyFirewalls    bool
-	// useHashedIPv6HCFirewallNames names non-shared IPv6 health check firewall rules so
-	// that the namespace/name hash is always kept (see namer.L4IPv6HealthCheckFirewallLong).
-	useHashedIPv6HCFirewallNames bool
+	// useLongIPv6HCFirewallNames names non-shared IPv6 health check firewall rules so
+	// that they stay unique for long namespace/name combinations (see
+	// namer.L4IPv6HealthCheckFirewallLong).
+	useLongIPv6HCFirewallNames bool
 }
 
-func NewL4HealthChecks(cloud *gce.Cloud, recorder record.EventRecorder, logger klog.Logger, useDenyFirewalls, useHashedIPv6HCFirewallNames bool) *l4HealthChecks {
+func NewL4HealthChecks(cloud *gce.Cloud, recorder record.EventRecorder, logger klog.Logger, useDenyFirewalls, useLongIPv6HCFirewallNames bool) *l4HealthChecks {
 	logger = logger.WithName("L4HealthChecks")
 	return &l4HealthChecks{
-		sharedResourcesLock:          sharedLock,
-		cloud:                        cloud,
-		recorder:                     recorder,
-		hcProvider:                   NewHealthChecks(cloud, meta.VersionGA, logger),
-		useDenyFirewalls:             useDenyFirewalls,
-		useHashedIPv6HCFirewallNames: useHashedIPv6HCFirewallNames,
+		sharedResourcesLock:        sharedLock,
+		cloud:                      cloud,
+		recorder:                   recorder,
+		hcProvider:                 NewHealthChecks(cloud, meta.VersionGA, logger),
+		useDenyFirewalls:           useDenyFirewalls,
+		useLongIPv6HCFirewallNames: useLongIPv6HCFirewallNames,
 	}
 }
 
@@ -291,7 +292,7 @@ func (l4hc *l4HealthChecks) ensureFirewall(l4Type utils.L4LBType, ipVersion addr
 // ipv6HealthCheckFirewallName returns the name of the IPv6 health check firewall rule
 // for the Service in the naming schema currently in use.
 func (l4hc *l4HealthChecks) ipv6HealthCheckFirewallName(namer namer.L4ResourcesNamer, svc *corev1.Service, isSharedHC bool) string {
-	if !isSharedHC && l4hc.useHashedIPv6HCFirewallNames {
+	if !isSharedHC && l4hc.useLongIPv6HCFirewallNames {
 		return namer.L4IPv6HealthCheckFirewallLong(svc.Namespace, svc.Name, isSharedHC)
 	}
 	return namer.L4IPv6HealthCheckFirewall(svc.Namespace, svc.Name, isSharedHC)
@@ -299,9 +300,9 @@ func (l4hc *l4HealthChecks) ipv6HealthCheckFirewallName(namer namer.L4ResourcesN
 
 // otherSchemaIPv6HealthCheckFirewallName returns the name of the IPv6 health check
 // firewall rule for the Service in the naming schema that is not in use (the truncated
-// name when hashed names are in use and vice versa).
+// name when long names are in use and vice versa).
 func (l4hc *l4HealthChecks) otherSchemaIPv6HealthCheckFirewallName(namer namer.L4ResourcesNamer, svc *corev1.Service, isSharedHC bool) string {
-	if !isSharedHC && !l4hc.useHashedIPv6HCFirewallNames {
+	if !isSharedHC && !l4hc.useLongIPv6HCFirewallNames {
 		return namer.L4IPv6HealthCheckFirewallLong(svc.Namespace, svc.Name, isSharedHC)
 	}
 	return namer.L4IPv6HealthCheckFirewall(svc.Namespace, svc.Name, isSharedHC)
@@ -309,7 +310,7 @@ func (l4hc *l4HealthChecks) otherSchemaIPv6HealthCheckFirewallName(namer namer.L
 
 // cleanupOtherSchemaIPv6HealthCheckFirewall deletes the non-shared IPv6 health check
 // firewall rule named with the naming schema that is not in use, which is left behind
-// when migrating to hashed names or when rolling back.
+// when migrating to long names or when rolling back.
 //
 // The other rule is looked up with a GET first, so that the steady state does not issue
 // DELETE calls that fail with 404 and pollute audit logs, and deleted only if the rule
