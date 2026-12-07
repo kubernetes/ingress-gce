@@ -1366,7 +1366,7 @@ func TestEnsureHealthCheckIPv6FirewallNoOtherRule(t *testing.T) {
 			fakeGCE, svc := newIPv6HCFirewallTestEnv(t, gce.DefaultTestClusterValues())
 			deletes := recordFirewallDeletes(fakeGCE)
 			hcs := NewL4HealthChecks(fakeGCE, &record.FakeRecorder{}, klog.TODO(), true, tc.useLongNames)
-			wantFwName := hcs.ipv6HealthCheckFirewallName(l4Namer, svc, false)
+			wantFwName, _ := hcs.ipv6HealthCheckFirewallNames(l4Namer, svc, false)
 
 			result := ensureIPv6OnlyHC(hcs, l4Namer, svc, fakeGCE)
 			if result.Err != nil {
@@ -1558,8 +1558,7 @@ func TestDeleteHealthCheckIPv6FirewallDeletesOtherRule(t *testing.T) {
 			syncIPv6HCFirewall(t, fakeGCE, l4Namer, svc, !tc.useLongNames)
 			deletes := recordFirewallDeletes(fakeGCE)
 			hcs := NewL4HealthChecks(fakeGCE, &record.FakeRecorder{}, klog.TODO(), true, tc.useLongNames)
-			fwName := hcs.ipv6HealthCheckFirewallName(l4Namer, svc, false)
-			otherFwName := hcs.otherSchemaIPv6HealthCheckFirewallName(l4Namer, svc, false)
+			fwName, otherFwName := hcs.ipv6HealthCheckFirewallNames(l4Namer, svc, false)
 
 			resourceInError, err := deleteIPv6OnlyHC(hcs, l4Namer, svc)
 			if err != nil {
@@ -1706,8 +1705,7 @@ func TestEnsureHealthCheckIPv6FirewallOnXPNKeepsOtherRuleUntilCreated(t *testing
 			deletes := recordFirewallDeletes(fakeGCE)
 			recorder := record.NewFakeRecorder(100)
 			hcs := NewL4HealthChecks(fakeGCE, recorder, klog.TODO(), true, tc.useLongNames)
-			fwName := hcs.ipv6HealthCheckFirewallName(l4Namer, svc, false)
-			otherFwName := hcs.otherSchemaIPv6HealthCheckFirewallName(l4Namer, svc, false)
+			fwName, otherFwName := hcs.ipv6HealthCheckFirewallNames(l4Namer, svc, false)
 
 			result := ensureIPv6OnlyHC(hcs, l4Namer, svc, fakeGCE)
 			if result.Err != nil {

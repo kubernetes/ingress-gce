@@ -229,13 +229,13 @@ func (l4hc *l4HealthChecks) ensureHealthCheck(hcName string, svcName types.Names
 // L4 ILB and L4 NetLB Services with ExternalTrafficPolicy=Cluster use the same firewall
 // rule at global scope.
 func (l4hc *l4HealthChecks) ensureFirewall(l4Type utils.L4LBType, ipVersion address.IPVersion, isSharedHC bool, svc *corev1.Service, namer namer.L4ResourcesNamer, hcPort int32, nodeNames []string, hcResult *EnsureHealthCheckResult, svcNetwork network.NetworkInfo, svcLogger klog.Logger) {
-	var hcFwName string
+	var hcFwName, otherFwName string
 	var gceResourceInError string
 	ipFamily := "IPv4"
 
 	if ipVersion == address.IPv6Version {
 		ipFamily = "IPv6"
-		hcFwName = l4hc.ipv6HealthCheckFirewallName(namer, svc, isSharedHC)
+		hcFwName, otherFwName = l4hc.ipv6HealthCheckFirewallNames(namer, svc, isSharedHC)
 		gceResourceInError = annotations.FirewallForHealthcheckIPv6Resource
 	} else {
 		hcFwName = namer.L4HealthCheckFirewall(svc.Namespace, svc.Name, isSharedHC)
@@ -277,7 +277,7 @@ func (l4hc *l4HealthChecks) ensureFirewall(l4Type utils.L4LBType, ipVersion addr
 	}
 
 	if ipVersion == address.IPv6Version {
-		if err := l4hc.cleanupOtherSchemaIPv6HealthCheckFirewall(svc, namer, isSharedHC, hcFwName, fwLogger); err != nil {
+		if err := l4hc.cleanupOtherSchemaIPv6HealthCheckFirewall(svc, hcFwName, otherFwName, fwLogger); err != nil {
 			fwLogger.Error(err, "Error cleaning up IPv6 firewall for health check with the other naming schema")
 			hcResult.GceResourceInError = gceResourceInError
 			hcResult.Err = err
@@ -289,23 +289,17 @@ func (l4hc *l4HealthChecks) ensureFirewall(l4Type utils.L4LBType, ipVersion addr
 	}
 }
 
-// ipv6HealthCheckFirewallName returns the name of the IPv6 health check firewall rule
-// for the Service in the naming schema currently in use.
-func (l4hc *l4HealthChecks) ipv6HealthCheckFirewallName(namer namer.L4ResourcesNamer, svc *corev1.Service, isSharedHC bool) string {
-	if !isSharedHC && l4hc.useLongIPv6HCFirewallNames {
-		return namer.L4IPv6HealthCheckFirewallLong(svc.Namespace, svc.Name, isSharedHC)
+// ipv6HealthCheckFirewallNames returns the name of the IPv6 health check firewall rule of
+// the Service that is in use, and its other name: the truncated name when long names are
+// in use and vice versa. The two names are equal for shared health checks and for Services
+// with len(namespace)+len(name) < 32.
+func (l4hc *l4HealthChecks) ipv6HealthCheckFirewallNames(namer namer.L4ResourcesNamer, svc *corev1.Service, isSharedHC bool) (inUse, other string) {
+	truncated := namer.L4IPv6HealthCheckFirewall(svc.Namespace, svc.Name, isSharedHC)
+	long := namer.L4IPv6HealthCheckFirewallLong(svc.Namespace, svc.Name, isSharedHC)
+	if l4hc.useLongIPv6HCFirewallNames {
+		return long, truncated
 	}
-	return namer.L4IPv6HealthCheckFirewall(svc.Namespace, svc.Name, isSharedHC)
-}
-
-// otherSchemaIPv6HealthCheckFirewallName returns the name of the IPv6 health check
-// firewall rule for the Service in the naming schema that is not in use (the truncated
-// name when long names are in use and vice versa).
-func (l4hc *l4HealthChecks) otherSchemaIPv6HealthCheckFirewallName(namer namer.L4ResourcesNamer, svc *corev1.Service, isSharedHC bool) string {
-	if !isSharedHC && !l4hc.useLongIPv6HCFirewallNames {
-		return namer.L4IPv6HealthCheckFirewallLong(svc.Namespace, svc.Name, isSharedHC)
-	}
-	return namer.L4IPv6HealthCheckFirewall(svc.Namespace, svc.Name, isSharedHC)
+	return truncated, long
 }
 
 // cleanupOtherSchemaIPv6HealthCheckFirewall deletes the non-shared IPv6 health check
@@ -324,8 +318,7 @@ func (l4hc *l4HealthChecks) otherSchemaIPv6HealthCheckFirewallName(namer namer.L
 // With truncated names, the other name of a long-named Service may collide with the rule
 // of another Service with the same trimmed namespace/name prefix. Deleting it is safe:
 // that Service is migrated by its own sync and the colliding rule is already broken.
-func (l4hc *l4HealthChecks) cleanupOtherSchemaIPv6HealthCheckFirewall(svc *corev1.Service, namer namer.L4ResourcesNamer, isSharedHC bool, hcFwName string, fwLogger klog.Logger) error {
-	otherFwName := l4hc.otherSchemaIPv6HealthCheckFirewallName(namer, svc, isSharedHC)
+func (l4hc *l4HealthChecks) cleanupOtherSchemaIPv6HealthCheckFirewall(svc *corev1.Service, hcFwName, otherFwName string, fwLogger klog.Logger) error {
 	if otherFwName == hcFwName {
 		return nil
 	}
@@ -356,8 +349,7 @@ func (l4hc *l4HealthChecks) cleanupOtherSchemaIPv6HealthCheckFirewall(svc *corev
 //
 // The rule is looked up with a GET first, so that deleting Services that never had it
 // does not issue DELETE calls that fail with 404 and pollute audit logs.
-func (l4hc *l4HealthChecks) deleteOtherSchemaIPv6HealthCheckFirewall(svc *corev1.Service, namer namer.L4ResourcesNamer, isSharedHC bool, hcFwName string, fwLogger klog.Logger) error {
-	otherFwName := l4hc.otherSchemaIPv6HealthCheckFirewallName(namer, svc, isSharedHC)
+func (l4hc *l4HealthChecks) deleteOtherSchemaIPv6HealthCheckFirewall(svc *corev1.Service, hcFwName, otherFwName string, fwLogger klog.Logger) error {
 	if otherFwName == hcFwName {
 		return nil
 	}
@@ -473,7 +465,7 @@ func (l4hc *l4HealthChecks) deleteIPv6HealthCheckFirewall(svc *corev1.Service, n
 	start := time.Now()
 
 	hcName := namer.L4HealthCheck(svc.Namespace, svc.Name, isSharedHC)
-	ipv6hcFwName := l4hc.ipv6HealthCheckFirewallName(namer, svc, isSharedHC)
+	ipv6hcFwName, otherFwName := l4hc.ipv6HealthCheckFirewallNames(namer, svc, isSharedHC)
 
 	fwLogger := svcLogger.WithValues("healthcheckFirewallName", ipv6hcFwName)
 	fwLogger.V(3).Info("Deleting IPv6 Firewall for a healthcheck")
@@ -485,7 +477,7 @@ func (l4hc *l4HealthChecks) deleteIPv6HealthCheckFirewall(svc *corev1.Service, n
 	if err != nil {
 		return resourceInError, err
 	}
-	if err := l4hc.deleteOtherSchemaIPv6HealthCheckFirewall(svc, namer, isSharedHC, ipv6hcFwName, fwLogger); err != nil {
+	if err := l4hc.deleteOtherSchemaIPv6HealthCheckFirewall(svc, ipv6hcFwName, otherFwName, fwLogger); err != nil {
 		fwLogger.Error(err, "Error deleting IPv6 firewall for health check with the other naming schema")
 		return annotations.FirewallForHealthcheckIPv6Resource, err
 	}
