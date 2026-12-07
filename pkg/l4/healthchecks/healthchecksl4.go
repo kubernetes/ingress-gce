@@ -334,29 +334,6 @@ func (l4hc *l4HealthChecks) cleanupOtherSchemaIPv6HealthCheckFirewall(svc *corev
 	return l4hc.deleteFirewall(otherFwName, svc, logger)
 }
 
-// deleteOtherSchemaIPv6HealthCheckFirewall deletes the non-shared IPv6 health check
-// firewall rule named with the naming schema that is not in use, if it exists. It is the
-// counterpart of cleanupOtherSchemaIPv6HealthCheckFirewall for Service deletion: the rule
-// is left behind when the Service is deleted after the naming flag was flipped and before
-// it was resynced, or after its IP family was switched to IPv4 (IPv6 health check firewall
-// rules are only deleted when the Service is deleted).
-//
-// The rule is looked up with a GET first, so that deleting Services that never had it
-// does not issue DELETE calls that fail with 404 and pollute audit logs.
-func (l4hc *l4HealthChecks) deleteOtherSchemaIPv6HealthCheckFirewall(svc *corev1.Service, hcFwName, otherFwName string, fwLogger klog.Logger) error {
-	if otherFwName == hcFwName {
-		return nil
-	}
-	logger := fwLogger.WithValues("otherSchemaHealthcheckFirewallName", otherFwName)
-
-	exists, err := l4hc.firewallExists(otherFwName)
-	if err != nil || !exists {
-		return err
-	}
-	logger.V(2).Info("Deleting IPv6 firewall for health check with the other naming schema")
-	return l4hc.deleteFirewall(otherFwName, svc, logger)
-}
-
 // firewallExists returns whether the firewall rule `name` exists. Firewall rules are
 // global resources, so the lookup takes no scope.
 func (l4hc *l4HealthChecks) firewallExists(name string) (bool, error) {
@@ -469,14 +446,14 @@ func (l4hc *l4HealthChecks) deleteIPv6HealthCheckFirewall(svc *corev1.Service, n
 	}()
 
 	resourceInError, err := l4hc.deleteHealthCheckFirewall(svc, hcName, ipv6hcFwName, isSharedHC, l4type, fwLogger)
-	if err != nil {
+	if err != nil || otherFwName == ipv6hcFwName {
 		return resourceInError, err
 	}
-	if err := l4hc.deleteOtherSchemaIPv6HealthCheckFirewall(svc, ipv6hcFwName, otherFwName, fwLogger); err != nil {
-		fwLogger.Error(err, "Error deleting IPv6 firewall for health check with the other naming schema")
-		return annotations.FirewallForHealthcheckIPv6Resource, err
-	}
-	return "", nil
+	// The rule with the other name is left behind if the Service is deleted after the
+	// naming flag was flipped and before it was resynced. It is deleted without a lookup:
+	// unlike a sync, a deletion runs once, and a rule that doesn't exist is ignored.
+	otherFwLogger := svcLogger.WithValues("healthcheckFirewallName", otherFwName)
+	return l4hc.deleteHealthCheckFirewall(svc, hcName, otherFwName, isSharedHC, l4type, otherFwLogger)
 }
 
 func (l4hc *l4HealthChecks) deleteHealthCheckFirewall(svc *corev1.Service, hcName, hcFwName string, sharedHC bool, l4Type utils.L4LBType, fwLogger klog.Logger) (string, error) {

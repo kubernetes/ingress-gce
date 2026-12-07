@@ -1576,74 +1576,69 @@ func TestDeleteHealthCheckIPv6FirewallDeletesOtherRule(t *testing.T) {
 	}
 }
 
-// TestDeleteHealthCheckIPv6FirewallSkipsMissingOtherRule verifies that on Service deletion
-// no DELETE is issued for the rule with the other naming schema when it doesn't exist (it
-// is looked up with a GET first).
-func TestDeleteHealthCheckIPv6FirewallSkipsMissingOtherRule(t *testing.T) {
+// TestDeleteHealthCheckIPv6FirewallIgnoresMissingOtherRule verifies that Service deletion
+// succeeds when no rule with the other naming schema exists.
+func TestDeleteHealthCheckIPv6FirewallIgnoresMissingOtherRule(t *testing.T) {
 	t.Parallel()
 	l4Namer := namer.NewL4Namer("test", namer.NewNamer("testCluster", "testFirewall", klog.TODO()))
 	fakeGCE, svc := newIPv6HCFirewallTestEnv(t, gce.DefaultTestClusterValues())
-	_, longFwName := ipv6HCFirewallNames(t, l4Namer, svc)
+	syncIPv6HCFirewall(t, fakeGCE, l4Namer, svc, true)
+	hcs := NewL4HealthChecks(fakeGCE, &record.FakeRecorder{}, klog.TODO(), true, true)
+
+	resourceInError, err := deleteIPv6OnlyHC(hcs, l4Namer, svc)
+	if err != nil {
+		t.Fatalf("DeleteHealthCheckWithDualStackFirewalls() err=%v", err)
+	}
+	if resourceInError != "" {
+		t.Errorf("DeleteHealthCheckWithDualStackFirewalls() resource in error = %q, want none", resourceInError)
+	}
+	assertFirewallRules(t, fakeGCE)
+}
+
+// TestDeleteHealthCheckIPv6FirewallShortNameIssuesOneDelete verifies that deleting a
+// Service whose truncated and long names are equal issues a single DELETE for its IPv6
+// health check firewall rule.
+func TestDeleteHealthCheckIPv6FirewallShortNameIssuesOneDelete(t *testing.T) {
+	t.Parallel()
+	l4Namer := namer.NewL4Namer("test", namer.NewNamer("testCluster", "testFirewall", klog.TODO()))
+	fakeGCE, svc := newIPv6HCFirewallTestEnv(t, gce.DefaultTestClusterValues())
+	svc.Name = "short-name"
+	hcs := NewL4HealthChecks(fakeGCE, &record.FakeRecorder{}, klog.TODO(), true, true)
+	fwName, otherFwName := hcs.ipv6HealthCheckFirewallNames(l4Namer, svc, false)
+	if fwName != otherFwName {
+		t.Fatalf("test requires equal truncated and long names, got %q and %q", otherFwName, fwName)
+	}
 	syncIPv6HCFirewall(t, fakeGCE, l4Namer, svc, true)
 	deletes := recordFirewallDeletes(fakeGCE)
-	hcs := NewL4HealthChecks(fakeGCE, &record.FakeRecorder{}, klog.TODO(), true, true)
 
 	if _, err := deleteIPv6OnlyHC(hcs, l4Namer, svc); err != nil {
 		t.Fatalf("DeleteHealthCheckWithDualStackFirewalls() err=%v", err)
 	}
 	assertFirewallRules(t, fakeGCE)
 	ipv4FwName := l4Namer.L4HealthCheckFirewall(svc.Namespace, svc.Name, false)
-	if diff := cmp.Diff([]string{ipv4FwName, longFwName}, deletes.names); diff != "" {
+	if diff := cmp.Diff([]string{ipv4FwName, fwName}, deletes.names); diff != "" {
 		t.Errorf("deleted firewalls diff (-want +got):\n%s", diff)
 	}
 }
 
-// TestDeleteHealthCheckIPv6FirewallShortNameSkipsOtherRuleLookup verifies that deleting a
-// Service whose truncated and long names are equal doesn't look up a rule with the other
-// naming schema.
-func TestDeleteHealthCheckIPv6FirewallShortNameSkipsOtherRuleLookup(t *testing.T) {
-	t.Parallel()
-	l4Namer := namer.NewL4Namer("test", namer.NewNamer("testCluster", "testFirewall", klog.TODO()))
-	fakeGCE, svc := newIPv6HCFirewallTestEnv(t, gce.DefaultTestClusterValues())
-	svc.Name = "short-name"
-	if truncated, long := l4Namer.L4IPv6HealthCheckFirewall(svc.Namespace, svc.Name, false), l4Namer.L4IPv6HealthCheckFirewallLong(svc.Namespace, svc.Name, false); truncated != long {
-		t.Fatalf("test requires equal truncated and long names, got %q and %q", truncated, long)
-	}
-	syncIPv6HCFirewall(t, fakeGCE, l4Namer, svc, true)
-	var gets []string
-	fakeGCE.Compute().(*cloud.MockGCE).MockFirewalls.GetHook = func(_ context.Context, key *meta.Key, _ *cloud.MockFirewalls, _ ...cloud.Option) (bool, *compute.Firewall, error) {
-		gets = append(gets, key.Name)
-		return false, nil, nil
-	}
-	hcs := NewL4HealthChecks(fakeGCE, &record.FakeRecorder{}, klog.TODO(), true, true)
-
-	if _, err := deleteIPv6OnlyHC(hcs, l4Namer, svc); err != nil {
-		t.Fatalf("DeleteHealthCheckWithDualStackFirewalls() err=%v", err)
-	}
-	assertFirewallRules(t, fakeGCE)
-	if len(gets) != 0 {
-		t.Errorf("Service deletion looked up firewalls %v, want none", gets)
-	}
-}
-
-// TestDeleteHealthCheckIPv6FirewallRetriesAfterOtherRuleError verifies that a failing GET of
-// the rule with the other naming schema fails the Service deletion with the IPv6 health
-// check firewall as the resource in error, and that the retried deletion deletes the rule.
+// TestDeleteHealthCheckIPv6FirewallRetriesAfterOtherRuleError verifies that a failing
+// DELETE of the rule with the other naming schema fails the Service deletion, and that the
+// retried deletion deletes the rule.
 func TestDeleteHealthCheckIPv6FirewallRetriesAfterOtherRuleError(t *testing.T) {
 	t.Parallel()
 	l4Namer := namer.NewL4Namer("test", namer.NewNamer("testCluster", "testFirewall", klog.TODO()))
 	fakeGCE, svc := newIPv6HCFirewallTestEnv(t, gce.DefaultTestClusterValues())
 	truncatedFwName, _ := ipv6HCFirewallNames(t, l4Namer, svc)
 	syncIPv6HCFirewall(t, fakeGCE, l4Namer, svc, false)
-	failFirstFirewallGet(fakeGCE, truncatedFwName)
+	failFirstFirewallDelete(fakeGCE, truncatedFwName)
 	hcs := NewL4HealthChecks(fakeGCE, &record.FakeRecorder{}, klog.TODO(), true, true)
 
 	resourceInError, err := deleteIPv6OnlyHC(hcs, l4Namer, svc)
 	if err == nil {
 		t.Fatalf("DeleteHealthCheckWithDualStackFirewalls() err=nil, want error")
 	}
-	if resourceInError != annotations.FirewallForHealthcheckIPv6Resource {
-		t.Errorf("DeleteHealthCheckWithDualStackFirewalls() resource in error = %q, want %q", resourceInError, annotations.FirewallForHealthcheckIPv6Resource)
+	if resourceInError != annotations.FirewallForHealthcheckResource {
+		t.Errorf("DeleteHealthCheckWithDualStackFirewalls() resource in error = %q, want %q", resourceInError, annotations.FirewallForHealthcheckResource)
 	}
 	assertFirewallRules(t, fakeGCE, truncatedFwName)
 
