@@ -1723,16 +1723,16 @@ func TestEnsureHealthCheckIPv6FirewallOnXPNKeepsOtherRuleUntilCreated(t *testing
 	}
 }
 
-// TestEnsureHealthCheckIPv6FirewallOnXPNDeletesOtherRuleOnceCreated verifies that once the
-// security admin has created the long-name rule, the sync deletes the truncated rule even
-// though it can't patch the long-name rule itself (an XPN event asks for the update).
-func TestEnsureHealthCheckIPv6FirewallOnXPNDeletesOtherRuleOnceCreated(t *testing.T) {
+// TestEnsureHealthCheckIPv6FirewallOnXPNKeepsOtherRuleUntilUpdated verifies that the
+// truncated rule is kept while the long-name rule exists but is not up to date: the rule
+// created by the security admin allows another port and the controller can't patch it, so
+// only the truncated rule allows the health checks. An XPN event asks for the update.
+func TestEnsureHealthCheckIPv6FirewallOnXPNKeepsOtherRuleUntilUpdated(t *testing.T) {
 	t.Parallel()
 	l4Namer := namer.NewL4Namer("test", namer.NewNamer("testCluster", "testFirewall", klog.TODO()))
 	fakeGCE, svc := newXPNIPv6HCFirewallTestEnv(t)
 	truncatedFwName, longFwName := ipv6HCFirewallNames(t, l4Namer, svc)
 	syncIPv6HCFirewall(t, fakeGCE, l4Namer, svc, false)
-	// The long-name rule created by the admin allows a stale port, so the sync needs to patch it.
 	createIPv6HCFirewallAsSecurityAdmin(t, fakeGCE, longFwName, "9999")
 	forbidFirewallInsertAndPatch(fakeGCE)
 	deletes := recordFirewallDeletes(fakeGCE)
@@ -1743,25 +1743,22 @@ func TestEnsureHealthCheckIPv6FirewallOnXPNDeletesOtherRuleOnceCreated(t *testin
 	if result.Err != nil {
 		t.Fatalf("EnsureHealthCheckWithDualStackFirewalls() err=%v", result.Err)
 	}
-	assertFirewallRules(t, fakeGCE, longFwName)
-	if diff := cmp.Diff([]string{truncatedFwName}, deletes.names); diff != "" {
-		t.Errorf("deleted firewalls diff (-want +got):\n%s", diff)
+	assertFirewallRules(t, fakeGCE, longFwName, truncatedFwName)
+	if len(deletes.names) != 0 {
+		t.Errorf("DELETE issued for %v, want none", deletes.names)
 	}
 	assertXPNEvents(t, drainEvents(recorder), []string{"update " + longFwName})
 }
 
 // TestEnsureHealthCheckIPv6FirewallOnXPNForbiddenDeleteRaisesEvent verifies that when the
-// long-name rule exists but DELETE is forbidden, the sync still succeeds and raises an XPN
-// event asking the security admin to delete the truncated rule.
+// long-name rule is ensured but DELETE is forbidden, the sync still succeeds and raises an
+// XPN event asking the security admin to delete the truncated rule.
 func TestEnsureHealthCheckIPv6FirewallOnXPNForbiddenDeleteRaisesEvent(t *testing.T) {
 	t.Parallel()
 	l4Namer := namer.NewL4Namer("test", namer.NewNamer("testCluster", "testFirewall", klog.TODO()))
 	fakeGCE, svc := newXPNIPv6HCFirewallTestEnv(t)
 	truncatedFwName, longFwName := ipv6HCFirewallNames(t, l4Namer, svc)
 	syncIPv6HCFirewall(t, fakeGCE, l4Namer, svc, false)
-	// The long-name rule created by the admin allows a stale port, so the sync needs to patch it.
-	createIPv6HCFirewallAsSecurityAdmin(t, fakeGCE, longFwName, "9999")
-	forbidFirewallInsertAndPatch(fakeGCE)
 	deletes := recordFirewallDeletes(fakeGCE)
 	forbidFirewallDeletes(deletes)
 	recorder := record.NewFakeRecorder(100)
@@ -1775,7 +1772,7 @@ func TestEnsureHealthCheckIPv6FirewallOnXPNForbiddenDeleteRaisesEvent(t *testing
 	if diff := cmp.Diff([]string{truncatedFwName}, deletes.names); diff != "" {
 		t.Errorf("deleted firewalls diff (-want +got):\n%s", diff)
 	}
-	assertXPNEvents(t, drainEvents(recorder), []string{"update " + longFwName, "delete " + truncatedFwName})
+	assertXPNEvents(t, drainEvents(recorder), []string{"delete " + truncatedFwName})
 }
 
 // TestDeleteHealthCheckIPv6FirewallOnXPNRaisesEventPerRule verifies that on a Shared VPC

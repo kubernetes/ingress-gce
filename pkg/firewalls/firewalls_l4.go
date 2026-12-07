@@ -139,11 +139,6 @@ func ensureFirewall(svc *v1.Service, shared bool, params *FirewallParams, cloud 
 	return updateStatus, nil
 }
 
-// EnsureL4LBFirewallForHc creates or updates firewall rule for shared or non-shared health check to nodes
-func EnsureL4LBFirewallForHc(svc *v1.Service, shared bool, params *FirewallParams, cloud *gce.Cloud, recorder record.EventRecorder, fwLogger klog.Logger) (l4utils.ResourceSyncStatus, error) {
-	return ensureFirewall(svc, shared, params, cloud, recorder, fwLogger)
-}
-
 // EnsureL4LBFirewallForNodes creates or updates firewall rule for LB traffic to nodes
 func EnsureL4LBFirewallForNodes(svc *v1.Service, params *FirewallParams, cloud *gce.Cloud, recorder record.EventRecorder, fwLogger klog.Logger) (l4utils.ResourceSyncStatus, error) {
 	return ensureFirewall(svc /*shared = */, false, params, cloud, recorder, fwLogger)
