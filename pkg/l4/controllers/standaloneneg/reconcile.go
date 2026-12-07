@@ -97,7 +97,7 @@ func (c *Controller) syncLoadBalancer(svc *v1.Service, svcLogger klog.Logger) (s
 	// can be shared by multiple backend services.
 	var unusableHCs []unusableHealthCheck
 	for _, ref := range refs {
-		fr, bs, frWarnings, err := c.resolveFR(fetcher, ref, negs, svcLogger)
+		fr, bs, vips, frWarnings, err := c.resolveFR(fetcher, svc, ref, negs, svcLogger)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -118,7 +118,7 @@ func (c *Controller) syncLoadBalancer(svc *v1.Service, svcLogger klog.Logger) (s
 		case notUsableReason != "":
 			unusableHCs = append(unusableHCs, unusableHealthCheck{url: bs.HealthChecks[0], bsName: bs.Name, reason: notUsableReason})
 		}
-		usable = append(usable, usableFR{ref: ref, vips: forwardingRuleVIPs(fr), hcPort: hcPort})
+		usable = append(usable, usableFR{ref: ref, vips: vips, hcPort: hcPort})
 	}
 
 	c.reportUnusableHealthChecks(svc, unusableHCs, svcLogger)
@@ -148,14 +148,15 @@ func (c *Controller) syncLoadBalancer(svc *v1.Service, svcLogger klog.Logger) (s
 // resolveFR retrieves the forwarding rule and its backend service, and checks
 // that they can be used for the service. A non-nil error means the forwarding
 // rule can't be used, warnings are problems that don't make it unusable.
-func (c *Controller) resolveFR(fetcher *syncFetcher, ref frRef, negs serviceNEGs, svcLogger klog.Logger) (*composite.ForwardingRule, *composite.BackendService, []syncWarning, error) {
+func (c *Controller) resolveFR(fetcher *syncFetcher, svc *v1.Service, ref frRef, negs serviceNEGs, svcLogger klog.Logger) (*composite.ForwardingRule, *composite.BackendService, []string, []syncWarning, error) {
 	fr, err := fetcher.forwardingRule(ref)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
-	if err := validateForwardingRule(fr, ref.raw); err != nil {
+	vips, err := validateForwardingRule(svc, fr, ref.raw)
+	if err != nil {
 		svcLogger.Error(err, "invalid forwarding rule", "frName", ref.raw)
-		return nil, nil, nil, l4utils.NewUserError(err)
+		return nil, nil, nil, nil, l4utils.NewUserError(err)
 	}
 
 	var bs *composite.BackendService
@@ -172,9 +173,9 @@ func (c *Controller) resolveFR(fetcher *syncFetcher, ref frRef, negs serviceNEGs
 		// rule name is added to make the errors of each rule distinguishable.
 		err = fmt.Errorf("forwarding rule %s: %w", ref.raw, err)
 		svcLogger.Error(err, "invalid backend service for forwarding rule", "frName", ref.raw, "bsURL", fr.BackendService)
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
-	return fr, bs, warnings, nil
+	return fr, bs, vips, warnings, nil
 }
 
 // resolveHealthCheck returns the port of the HTTP health check of the backend

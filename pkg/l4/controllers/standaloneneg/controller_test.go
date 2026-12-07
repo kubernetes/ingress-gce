@@ -142,6 +142,7 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 				Spec: v1.ServiceSpec{
 					Type:              v1.ServiceTypeLoadBalancer,
 					LoadBalancerClass: &lbClass,
+					IPFamilies:        []v1.IPFamily{v1.IPv6Protocol},
 				},
 			},
 			forwardingRules: map[string]*composite.ForwardingRule{
@@ -177,6 +178,7 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 				Spec: v1.ServiceSpec{
 					Type:              v1.ServiceTypeLoadBalancer,
 					LoadBalancerClass: &lbClass,
+					IPFamilies:        []v1.IPFamily{v1.IPv6Protocol},
 				},
 			},
 			forwardingRules: map[string]*composite.ForwardingRule{
@@ -212,6 +214,7 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 				Spec: v1.ServiceSpec{
 					Type:              v1.ServiceTypeLoadBalancer,
 					LoadBalancerClass: &lbClass,
+					IPFamilies:        []v1.IPFamily{v1.IPv4Protocol, v1.IPv6Protocol},
 				},
 			},
 			forwardingRules: map[string]*composite.ForwardingRule{
@@ -1793,7 +1796,7 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 		},
 		{
 			desc:                "External health checks annotation uses brackets for IPv6 addresses",
-			svc:                 standaloneSvc("fr1,fr2"),
+			svc:                 standaloneSvc("fr1,fr2", withIPFamilies(v1.IPv4Protocol, v1.IPv6Protocol)),
 			forwardingRules:     frsByName(regionalFR("fr1", "10.0.0.100", "bs"), regionalFR("fr2", "2001:db8::1/96", "bs")),
 			backendServices:     bssByName(regionalBS("bs", "hc")),
 			healthChecks:        hcsByName(httpHC("hc", 12345)),
@@ -1970,6 +1973,88 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 			expectError:        true,
 			expectEventReasons: []string{"ForwardingRuleUnusable"},
 			absentAnnotations:  []string{annotations.ExternalHealthCheckKey},
+		},
+		{
+			desc:               "IPv6 forwarding rule rejected on single-stack IPv4 service",
+			svc:                standaloneSvc("fr-ipv6", withIPFamilies(v1.IPv4Protocol), withExternalHCAnnotation("[2001:db8::1]:12345")),
+			forwardingRules:    frsByName(regionalFR("fr-ipv6", "2001:db8::1/96", "bs")),
+			backendServices:    bssByName(regionalBS("bs", "hc")),
+			healthChecks:       hcsByName(httpHC("hc", 12345)),
+			svcNegs:            standaloneSvcNegs(l4Namer.L4Backend("default", "svc")),
+			expectError:        true,
+			expectEventReasons: []string{"ForwardingRuleUnusable"},
+			expectEventMessages: map[string]string{
+				"ForwardingRuleUnusable": "forwarding rule fr-ipv6 has IP family IPv6, which is not enabled on the service",
+			},
+			expectCondition: &metav1.Condition{
+				Type:    "ExternalIPProgrammed",
+				Status:  metav1.ConditionFalse,
+				Reason:  "IPFamilyMismatch",
+				Message: "The referenced forwarding rule IP family does not match the service IP families",
+			},
+			absentAnnotations: []string{annotations.ExternalHealthCheckKey},
+		},
+		{
+			desc:               "IPv4 forwarding rule rejected on single-stack IPv6 service",
+			svc:                standaloneSvc("fr-ipv4", withIPFamilies(v1.IPv6Protocol), withExternalHCAnnotation("10.0.0.100:12345")),
+			forwardingRules:    frsByName(regionalFR("fr-ipv4", "10.0.0.100", "bs")),
+			backendServices:    bssByName(regionalBS("bs", "hc")),
+			healthChecks:       hcsByName(httpHC("hc", 12345)),
+			svcNegs:            standaloneSvcNegs(l4Namer.L4Backend("default", "svc")),
+			expectError:        true,
+			expectEventReasons: []string{"ForwardingRuleUnusable"},
+			expectEventMessages: map[string]string{
+				"ForwardingRuleUnusable": "forwarding rule fr-ipv4 has IP family IPv4, which is not enabled on the service",
+			},
+			expectCondition: &metav1.Condition{
+				Type:    "ExternalIPProgrammed",
+				Status:  metav1.ConditionFalse,
+				Reason:  "IPFamilyMismatch",
+				Message: "The referenced forwarding rule IP family does not match the service IP families",
+			},
+			absentAnnotations: []string{annotations.ExternalHealthCheckKey},
+		},
+		{
+			desc:               "Partial IP family mismatch programs only matching forwarding rule",
+			svc:                standaloneSvc("fr-ipv4,fr-ipv6", withIPFamilies(v1.IPv4Protocol)),
+			forwardingRules:    frsByName(regionalFR("fr-ipv4", "10.0.0.100", "bs"), regionalFR("fr-ipv6", "2001:db8::1/96", "bs")),
+			backendServices:    bssByName(regionalBS("bs", "hc")),
+			healthChecks:       hcsByName(httpHC("hc", 12345)),
+			svcNegs:            standaloneSvcNegs(l4Namer.L4Backend("default", "svc")),
+			expectIPs:          []string{"10.0.0.100"},
+			expectError:        true,
+			expectEventReasons: []string{"ForwardingRuleUnusable", "UpdateExternalHealthCheckSuccessful"},
+			expectEventMessages: map[string]string{
+				"ForwardingRuleUnusable": "forwarding rule fr-ipv6 has IP family IPv6, which is not enabled on the service",
+			},
+			expectCondition:     ipProgrammedCondition("10.0.0.100"),
+			expectedAnnotations: map[string]string{annotations.ExternalHealthCheckKey: "10.0.0.100:12345"},
+		},
+		{
+			desc:                "Dual-stack service with only IPv4 forwarding rule succeeds",
+			svc:                 standaloneSvc("fr-ipv4", withIPFamilies(v1.IPv4Protocol, v1.IPv6Protocol)),
+			forwardingRules:     frsByName(regionalFR("fr-ipv4", "10.0.0.100", "bs")),
+			backendServices:     bssByName(regionalBS("bs", "hc")),
+			healthChecks:        hcsByName(httpHC("hc", 12345)),
+			svcNegs:             standaloneSvcNegs(l4Namer.L4Backend("default", "svc")),
+			expectIPs:           []string{"10.0.0.100"},
+			expectEventReasons:  []string{"UpdateExternalHealthCheckSuccessful"},
+			absentEventReasons:  []string{"ForwardingRuleUnusable"},
+			expectCondition:     ipProgrammedCondition("10.0.0.100"),
+			expectedAnnotations: map[string]string{annotations.ExternalHealthCheckKey: "10.0.0.100:12345"},
+		},
+		{
+			desc:                "Dual-stack service with only IPv6 forwarding rule succeeds",
+			svc:                 standaloneSvc("fr-ipv6", withIPFamilies(v1.IPv4Protocol, v1.IPv6Protocol)),
+			forwardingRules:     frsByName(regionalFR("fr-ipv6", "2001:db8::1/96", "bs")),
+			backendServices:     bssByName(regionalBS("bs", "hc")),
+			healthChecks:        hcsByName(httpHC("hc", 12345)),
+			svcNegs:             standaloneSvcNegs(l4Namer.L4Backend("default", "svc")),
+			expectIPs:           []string{"2001:db8::1"},
+			expectEventReasons:  []string{"UpdateExternalHealthCheckSuccessful"},
+			absentEventReasons:  []string{"ForwardingRuleUnusable"},
+			expectCondition:     ipProgrammedCondition("2001:db8::1"),
+			expectedAnnotations: map[string]string{annotations.ExternalHealthCheckKey: "[2001:db8::1]:12345"},
 		},
 	}
 

@@ -22,6 +22,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/k8s-cloud-provider/pkg/cloud/meta"
 	"github.com/google/go-cmp/cmp"
+	v1 "k8s.io/api/core/v1"
 	"k8s.io/ingress-gce/pkg/composite"
 	"k8s.io/ingress-gce/pkg/l4/resources"
 	l4utils "k8s.io/ingress-gce/pkg/l4/utils"
@@ -29,15 +30,23 @@ import (
 )
 
 func TestValidateForwardingRule(t *testing.T) {
+	ipv4Svc := &v1.Service{Spec: v1.ServiceSpec{IPFamilies: []v1.IPFamily{v1.IPv4Protocol}}}
+	ipv6Svc := &v1.Service{Spec: v1.ServiceSpec{IPFamilies: []v1.IPFamily{v1.IPv6Protocol}}}
+	dualStackSvc := &v1.Service{Spec: v1.ServiceSpec{IPFamilies: []v1.IPFamily{v1.IPv4Protocol, v1.IPv6Protocol}}}
+	defaultSvc := &v1.Service{}
+
 	testCases := []struct {
-		desc           string
-		fr             *composite.ForwardingRule
-		frName         string
-		expectError    bool
-		expectErrorMsg string
+		desc                   string
+		svc                    *v1.Service
+		fr                     *composite.ForwardingRule
+		frName                 string
+		expectError            bool
+		expectErrorMsg         string
+		expectIPFamilyMismatch bool
 	}{
 		{
 			desc: "Valid TCP rule",
+			svc:  ipv4Svc,
 			fr: &composite.ForwardingRule{
 				LoadBalancingScheme: "EXTERNAL",
 				IPProtocol:          "TCP",
@@ -47,6 +56,7 @@ func TestValidateForwardingRule(t *testing.T) {
 		},
 		{
 			desc: "Valid UDP rule",
+			svc:  ipv4Svc,
 			fr: &composite.ForwardingRule{
 				LoadBalancingScheme: "EXTERNAL",
 				IPProtocol:          "UDP",
@@ -56,6 +66,7 @@ func TestValidateForwardingRule(t *testing.T) {
 		},
 		{
 			desc: "Valid two IPv4 addresses",
+			svc:  ipv4Svc,
 			fr: &composite.ForwardingRule{
 				LoadBalancingScheme: "EXTERNAL_PASSTHROUGH",
 				IPProtocol:          "TCP",
@@ -66,6 +77,7 @@ func TestValidateForwardingRule(t *testing.T) {
 		},
 		{
 			desc: "Valid two IPv6 addresses",
+			svc:  ipv6Svc,
 			fr: &composite.ForwardingRule{
 				LoadBalancingScheme: "EXTERNAL_PASSTHROUGH",
 				IPProtocol:          "TCP",
@@ -75,7 +87,30 @@ func TestValidateForwardingRule(t *testing.T) {
 			expectError: false,
 		},
 		{
+			desc: "Valid IPv4 rule on dual-stack service",
+			svc:  dualStackSvc,
+			fr: &composite.ForwardingRule{
+				LoadBalancingScheme: "EXTERNAL",
+				IPProtocol:          "TCP",
+				IPAddress:           "10.0.0.100",
+			},
+			frName:      "valid-ipv4-dual-stack",
+			expectError: false,
+		},
+		{
+			desc: "Valid IPv6 rule on dual-stack service",
+			svc:  dualStackSvc,
+			fr: &composite.ForwardingRule{
+				LoadBalancingScheme: "EXTERNAL",
+				IPProtocol:          "TCP",
+				IPAddress:           "2600:1234::1234/96",
+			},
+			frName:      "valid-ipv6-dual-stack",
+			expectError: false,
+		},
+		{
 			desc: "Valid L3_DEFAULT rule",
+			svc:  ipv4Svc,
 			fr: &composite.ForwardingRule{
 				LoadBalancingScheme: "EXTERNAL",
 				IPProtocol:          "L3_DEFAULT",
@@ -85,6 +120,7 @@ func TestValidateForwardingRule(t *testing.T) {
 		},
 		{
 			desc: "Internal scheme not supported",
+			svc:  ipv4Svc,
 			fr: &composite.ForwardingRule{
 				LoadBalancingScheme: "INTERNAL",
 				IPProtocol:          "TCP",
@@ -95,6 +131,7 @@ func TestValidateForwardingRule(t *testing.T) {
 		},
 		{
 			desc: "Valid EXTERNAL_PASSTHROUGH rule",
+			svc:  ipv4Svc,
 			fr: &composite.ForwardingRule{
 				LoadBalancingScheme: "EXTERNAL_PASSTHROUGH",
 				IPProtocol:          "TCP",
@@ -104,6 +141,7 @@ func TestValidateForwardingRule(t *testing.T) {
 		},
 		{
 			desc: "Unsupported scheme",
+			svc:  ipv4Svc,
 			fr: &composite.ForwardingRule{
 				LoadBalancingScheme: "INTERNAL_SELF_MANAGED",
 				IPProtocol:          "TCP",
@@ -114,6 +152,7 @@ func TestValidateForwardingRule(t *testing.T) {
 		},
 		{
 			desc: "Unsupported protocol",
+			svc:  ipv4Svc,
 			fr: &composite.ForwardingRule{
 				LoadBalancingScheme: "EXTERNAL",
 				IPProtocol:          "ESP",
@@ -124,6 +163,7 @@ func TestValidateForwardingRule(t *testing.T) {
 		},
 		{
 			desc: "More than two IP addresses in IPAddresses array",
+			svc:  ipv4Svc,
 			fr: &composite.ForwardingRule{
 				LoadBalancingScheme: "EXTERNAL_PASSTHROUGH",
 				IPProtocol:          "TCP",
@@ -133,16 +173,107 @@ func TestValidateForwardingRule(t *testing.T) {
 			expectError:    true,
 			expectErrorMsg: "forwarding rule too-many-ips has more than 2 IP addresses",
 		},
+		{
+			desc: "IPv6 forwarding rule on single-stack IPv4 service",
+			svc:  ipv4Svc,
+			fr: &composite.ForwardingRule{
+				LoadBalancingScheme: "EXTERNAL",
+				IPProtocol:          "TCP",
+				IPAddress:           "2600:1234::1234/96",
+			},
+			frName:                 "ipv6-on-ipv4-svc",
+			expectError:            true,
+			expectErrorMsg:         "forwarding rule ipv6-on-ipv4-svc has IP family IPv6, which is not enabled on the service",
+			expectIPFamilyMismatch: true,
+		},
+		{
+			desc: "IPv6 forwarding rule on service with empty IPFamilies defaults to IPv4",
+			svc:  defaultSvc,
+			fr: &composite.ForwardingRule{
+				LoadBalancingScheme: "EXTERNAL",
+				IPProtocol:          "TCP",
+				IPAddress:           "2600:1234::1234/96",
+			},
+			frName:                 "ipv6-on-default-svc",
+			expectError:            true,
+			expectErrorMsg:         "forwarding rule ipv6-on-default-svc has IP family IPv6, which is not enabled on the service",
+			expectIPFamilyMismatch: true,
+		},
+		{
+			desc: "IPv4 forwarding rule on single-stack IPv6 service",
+			svc:  ipv6Svc,
+			fr: &composite.ForwardingRule{
+				LoadBalancingScheme: "EXTERNAL",
+				IPProtocol:          "TCP",
+				IPAddress:           "10.0.0.100",
+			},
+			frName:                 "ipv4-on-ipv6-svc",
+			expectError:            true,
+			expectErrorMsg:         "forwarding rule ipv4-on-ipv6-svc has IP family IPv4, which is not enabled on the service",
+			expectIPFamilyMismatch: true,
+		},
+		{
+			desc: "IpVersion IPV6 without IP address on IPv4 service",
+			svc:  ipv4Svc,
+			fr: &composite.ForwardingRule{
+				LoadBalancingScheme: "EXTERNAL",
+				IPProtocol:          "TCP",
+				IpVersion:           "IPV6",
+			},
+			frName:                 "ipv6-version-only",
+			expectError:            true,
+			expectErrorMsg:         "forwarding rule ipv6-version-only has IP family IPv6, which is not enabled on the service",
+			expectIPFamilyMismatch: true,
+		},
+		{
+			desc: "Conflicting IpVersion and IP address",
+			svc:  dualStackSvc,
+			fr: &composite.ForwardingRule{
+				LoadBalancingScheme: "EXTERNAL",
+				IPProtocol:          "TCP",
+				IpVersion:           "IPV6",
+				IPAddress:           "10.0.0.100",
+			},
+			frName:         "conflicting-ip-version",
+			expectError:    true,
+			expectErrorMsg: `forwarding rule conflicting-ip-version has IP version IPV6 but IP address "10.0.0.100" is IPv4`,
+		},
+		{
+			desc: "Mixed IPv4 and IPv6 addresses in IPAddresses",
+			svc:  dualStackSvc,
+			fr: &composite.ForwardingRule{
+				LoadBalancingScheme: "EXTERNAL_PASSTHROUGH",
+				IPProtocol:          "TCP",
+				IPAddresses:         []string{"10.0.0.100", "2600:1234::1/96"},
+			},
+			frName:         "mixed-ips",
+			expectError:    true,
+			expectErrorMsg: "forwarding rule mixed-ips has mixed IPv4 and IPv6 addresses",
+		},
+		{
+			desc: "Invalid IP address",
+			svc:  ipv4Svc,
+			fr: &composite.ForwardingRule{
+				LoadBalancingScheme: "EXTERNAL",
+				IPProtocol:          "TCP",
+				IPAddress:           "not-an-ip",
+			},
+			frName:      "invalid-ip",
+			expectError: true,
+		},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.desc, func(t *testing.T) {
-			err := validateForwardingRule(tc.fr, tc.frName)
+			_, err := validateForwardingRule(tc.svc, tc.fr, tc.frName)
 			if (err != nil) != tc.expectError {
 				t.Errorf("validateForwardingRule() error = %v, expectError = %v", err, tc.expectError)
 			}
 			if err != nil && tc.expectErrorMsg != "" && err.Error() != tc.expectErrorMsg {
 				t.Errorf("validateForwardingRule() error message = %q, expected = %q", err.Error(), tc.expectErrorMsg)
+			}
+			if got := l4utils.IsIPFamilyMismatchError(err); got != tc.expectIPFamilyMismatch {
+				t.Errorf("IsIPFamilyMismatchError(%v) = %v, want %v", err, got, tc.expectIPFamilyMismatch)
 			}
 		})
 	}
@@ -265,47 +396,107 @@ func TestValidateBackendServiceAttachment(t *testing.T) {
 	}
 }
 
-func TestForwardingRuleVIPs(t *testing.T) {
+func TestParseForwardingRuleVIPs(t *testing.T) {
 	testCases := []struct {
-		desc string
-		fr   *composite.ForwardingRule
-		want []string
+		desc       string
+		fr         *composite.ForwardingRule
+		wantVIPs   []string
+		wantFamily v1.IPFamily
+		wantErr    bool
 	}{
 		{
-			desc: "regional forwarding rule",
-			fr:   &composite.ForwardingRule{IPAddress: "10.0.0.1"},
-			want: []string{"10.0.0.1"},
+			desc:       "regional IPv4 forwarding rule",
+			fr:         &composite.ForwardingRule{IPAddress: "10.0.0.1"},
+			wantVIPs:   []string{"10.0.0.1"},
+			wantFamily: v1.IPv4Protocol,
 		},
 		{
-			desc: "global forwarding rule",
-			fr:   &composite.ForwardingRule{IPAddresses: []string{"10.0.0.1", "2001:db8::1/96"}},
-			want: []string{"10.0.0.1", "2001:db8::1"},
+			desc:       "regional IPv4 forwarding rule with matching IpVersion",
+			fr:         &composite.ForwardingRule{IPAddress: "10.0.0.1", IpVersion: "IPV4"},
+			wantVIPs:   []string{"10.0.0.1"},
+			wantFamily: v1.IPv4Protocol,
 		},
 		{
-			desc: "IPv6 address is made canonical",
-			fr:   &composite.ForwardingRule{IPAddress: "2001:0db8:0000:0000:0000:0000:0000:0001/96"},
-			want: []string{"2001:db8::1"},
+			desc:       "global IPv4 forwarding rule",
+			fr:         &composite.ForwardingRule{IPAddresses: []string{"10.0.0.1", "10.0.0.2"}},
+			wantVIPs:   []string{"10.0.0.1", "10.0.0.2"},
+			wantFamily: v1.IPv4Protocol,
 		},
 		{
-			desc: "empty addresses are skipped",
-			fr:   &composite.ForwardingRule{IPAddresses: []string{""}},
-			want: nil,
+			desc:       "global IPv6 forwarding rule",
+			fr:         &composite.ForwardingRule{IPAddresses: []string{"2001:db8::1/96", "2001:db8::2/96"}, IpVersion: "IPV6"},
+			wantVIPs:   []string{"2001:db8::1", "2001:db8::2"},
+			wantFamily: v1.IPv6Protocol,
 		},
 		{
-			desc: "unparsable address is kept",
-			fr:   &composite.ForwardingRule{IPAddress: "not-an-ip"},
-			want: []string{"not-an-ip"},
+			desc:       "IPv6 address is made canonical",
+			fr:         &composite.ForwardingRule{IPAddress: "2001:0db8:0000:0000:0000:0000:0000:0001/96"},
+			wantVIPs:   []string{"2001:db8::1"},
+			wantFamily: v1.IPv6Protocol,
 		},
 		{
-			desc: "no address",
-			fr:   &composite.ForwardingRule{},
-			want: nil,
+			desc:       "empty addresses are skipped",
+			fr:         &composite.ForwardingRule{IPAddresses: []string{""}},
+			wantVIPs:   nil,
+			wantFamily: "",
+		},
+		{
+			desc:       "no address falls back to IpVersion",
+			fr:         &composite.ForwardingRule{IpVersion: "IPV6"},
+			wantVIPs:   nil,
+			wantFamily: v1.IPv6Protocol,
+		},
+		{
+			desc:       "no address and no IpVersion",
+			fr:         &composite.ForwardingRule{},
+			wantVIPs:   nil,
+			wantFamily: "",
+		},
+		{
+			desc:    "mixed IPv4 and IPv6 addresses rejected",
+			fr:      &composite.ForwardingRule{IPAddresses: []string{"10.0.0.1", "2001:db8::1/96"}},
+			wantErr: true,
+		},
+		{
+			desc:    "unparsable address rejected",
+			fr:      &composite.ForwardingRule{IPAddress: "not-an-ip"},
+			wantErr: true,
+		},
+		{
+			desc:    "invalid CIDR prefix rejected",
+			fr:      &composite.ForwardingRule{IPAddress: "2001:db8::1/999"},
+			wantErr: true,
+		},
+		{
+			desc:    "conflicting IpVersion IPV4 with IPv6 address rejected",
+			fr:      &composite.ForwardingRule{IPAddress: "2001:db8::1/96", IpVersion: "IPV4"},
+			wantErr: true,
+		},
+		{
+			desc:    "conflicting IpVersion IPV6 with IPv4 address rejected",
+			fr:      &composite.ForwardingRule{IPAddress: "10.0.0.1", IpVersion: "IPV6"},
+			wantErr: true,
+		},
+		{
+			desc:    "unsupported IpVersion rejected",
+			fr:      &composite.ForwardingRule{IPAddress: "10.0.0.1", IpVersion: "IPV5"},
+			wantErr: true,
 		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.desc, func(t *testing.T) {
-			if diff := cmp.Diff(tc.want, forwardingRuleVIPs(tc.fr)); diff != "" {
-				t.Errorf("forwardingRuleVIPs() mismatch (-want +got):\n%s", diff)
+			vips, family, err := parseForwardingRuleVIPs(tc.fr, "test-fr")
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("parseForwardingRuleVIPs() error = %v, wantErr = %v", err, tc.wantErr)
+			}
+			if tc.wantErr {
+				return
+			}
+			if diff := cmp.Diff(tc.wantVIPs, vips); diff != "" {
+				t.Errorf("parseForwardingRuleVIPs() vips mismatch (-want +got):\n%s", diff)
+			}
+			if family != tc.wantFamily {
+				t.Errorf("parseForwardingRuleVIPs() family = %q, want %q", family, tc.wantFamily)
 			}
 		})
 	}

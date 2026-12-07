@@ -91,6 +91,12 @@ func withServicePorts(ports ...v1.ServicePort) svcOption {
 	}
 }
 
+func withIPFamilies(families ...v1.IPFamily) svcOption {
+	return func(svc *v1.Service) {
+		svc.Spec.IPFamilies = families
+	}
+}
+
 func tcpPort(port int32) v1.ServicePort {
 	return v1.ServicePort{Name: fmt.Sprintf("tcp-%d", port), Protocol: v1.ProtocolTCP, Port: port}
 }
