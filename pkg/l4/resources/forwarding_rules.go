@@ -57,8 +57,6 @@ const (
 func (l4 *L4) ensureIPv4ForwardingRule(bsLink string, options gce.ILBOptions, existingFwdRule *composite.ForwardingRule, subnetworkURL, ipToUse string) (*composite.ForwardingRule, l4utils.ResourceSyncStatus, error) {
 	start := time.Now()
 
-	// version used for creating the existing forwarding rule.
-	version := meta.VersionGA
 	frName := l4.GetFRName()
 
 	frLogger := l4.svcLogger.WithValues("forwardingRuleName", frName)
@@ -67,44 +65,9 @@ func (l4 *L4) ensureIPv4ForwardingRule(bsLink string, options gce.ILBOptions, ex
 		frLogger.V(2).Info("Finished ensuring internal forwarding rule for L4 ILB Service", "timeTaken", time.Since(start))
 	}()
 
-	servicePorts := l4.Service.Spec.Ports
-	ports := utils.GetPorts(servicePorts)
-	protocol := string(utils.GetProtocol(servicePorts))
-	allPorts := false
-	if l4.enableMixedProtocol {
-		protocol = forwardingrules.GetProtocol(servicePorts)
-		if protocol == forwardingrules.ProtocolL3 {
-			allPorts = true
-			ports = nil
-		}
-	}
-	if len(ports) > maxForwardedPorts {
-		allPorts = true
-		ports = nil
-	}
-
-	// Create the forwarding rule
-	frDesc, err := utils.MakeL4LBServiceDescription(utils.ServiceKeyFunc(l4.Service.Namespace, l4.Service.Name), ipToUse,
-		version, false, utils.ILB)
+	newFwdRule, err := l4.buildExpectedIPv4ForwardingRule(bsLink, options, subnetworkURL, ipToUse)
 	if err != nil {
-		return nil, l4utils.ResourceResync, fmt.Errorf("Failed to compute description for forwarding rule %s, err: %w", frName,
-			err)
-	}
-
-	newFwdRule := &composite.ForwardingRule{
-		Name:                frName,
-		IPAddress:           ipToUse,
-		Ports:               ports,
-		AllPorts:            allPorts,
-		IPProtocol:          protocol,
-		LoadBalancingScheme: string(cloud.SchemeInternal),
-		Subnetwork:          subnetworkURL,
-		Network:             l4.network.NetworkURL,
-		NetworkTier:         cloud.NetworkTierDefault.ToGCEValue(),
-		Version:             version,
-		BackendService:      bsLink,
-		AllowGlobalAccess:   options.AllowGlobalAccess,
-		Description:         frDesc,
+		return nil, l4utils.ResourceResync, err
 	}
 
 	if existingFwdRule != nil {
@@ -147,6 +110,54 @@ func (l4 *L4) ensureIPv4ForwardingRule(bsLink string, options gce.ILBOptions, ex
 		return nil, l4utils.ResourceUpdate, fmt.Errorf("Forwarding Rule %s not found", frName)
 	}
 	return readFwdRule, l4utils.ResourceUpdate, nil
+}
+
+// buildExpectedIPv4ForwardingRule returns the IPv4 forwarding rule of the Service,
+// pointing at the backend service bsLink, in subnetworkURL, with ipToUse as its
+// IPAddress and in its description. An empty ipToUse leaves the choice of the IP to
+// GCE. It calls no API.
+func (l4 *L4) buildExpectedIPv4ForwardingRule(bsLink string, options gce.ILBOptions, subnetworkURL, ipToUse string) (*composite.ForwardingRule, error) {
+	// version used for creating the forwarding rule.
+	version := meta.VersionGA
+	frName := l4.GetFRName()
+
+	servicePorts := l4.Service.Spec.Ports
+	ports := utils.GetPorts(servicePorts)
+	protocol := string(utils.GetProtocol(servicePorts))
+	allPorts := false
+	if l4.enableMixedProtocol {
+		protocol = forwardingrules.GetProtocol(servicePorts)
+		if protocol == forwardingrules.ProtocolL3 {
+			allPorts = true
+			ports = nil
+		}
+	}
+	if len(ports) > maxForwardedPorts {
+		allPorts = true
+		ports = nil
+	}
+
+	frDesc, err := utils.MakeL4LBServiceDescription(utils.ServiceKeyFunc(l4.Service.Namespace, l4.Service.Name), ipToUse,
+		version, false, utils.ILB)
+	if err != nil {
+		return nil, fmt.Errorf("Failed to compute description for forwarding rule %s, err: %w", frName, err)
+	}
+
+	return &composite.ForwardingRule{
+		Name:                frName,
+		IPAddress:           ipToUse,
+		Ports:               ports,
+		AllPorts:            allPorts,
+		IPProtocol:          protocol,
+		LoadBalancingScheme: string(cloud.SchemeInternal),
+		Subnetwork:          subnetworkURL,
+		Network:             l4.network.NetworkURL,
+		NetworkTier:         cloud.NetworkTierDefault.ToGCEValue(),
+		Version:             version,
+		BackendService:      bsLink,
+		AllowGlobalAccess:   options.AllowGlobalAccess,
+		Description:         frDesc,
+	}, nil
 }
 
 func (l4 *L4) updateForwardingRule(existingFwdRule, newFr *composite.ForwardingRule, frLogger klog.Logger) error {
