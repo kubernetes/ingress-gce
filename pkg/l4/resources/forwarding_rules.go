@@ -189,20 +189,26 @@ func (l4netlb *L4NetLB) ensureIPv4ForwardingRule(bsLink string) (*composite.Forw
 		frLogger.V(2).Info("Finished ensuring external forwarding rule for L4 NetLB Service", "timeTaken", time.Since(start))
 	}()
 
-	// version used for creating the existing forwarding rule.
-	version := meta.VersionGA
 	rules, err := l4netlb.mixedManager.AllRules()
 	if err != nil {
 		frLogger.Error(err, "l4netlb.mixedManager.AllRules returned error")
 		return nil, address.IPAddrUndefined, l4utils.ResourceResync, err
 	}
+	existingRules := []*composite.ForwardingRule{rules.Legacy, rules.TCP, rules.UDP, rules.L3}
+
+	ipToUse, ipv4AddressName, err := address.ExternalIPv4ToUse(l4netlb.cloud, l4netlb.recorder, l4netlb.Service, existingRules)
+	if err != nil {
+		frLogger.Error(err, "address.ExternalIPv4ToUse returned error")
+		return nil, address.IPAddrUndefined, l4utils.ResourceResync, err
+	}
 
 	addrHandle, err := address.HoldExternalIPv4(address.HoldConfig{
 		Cloud:                 l4netlb.cloud,
-		Recorder:              l4netlb.recorder,
 		Logger:                l4netlb.svcLogger,
 		Service:               l4netlb.Service,
-		ExistingRules:         []*composite.ForwardingRule{rules.Legacy, rules.TCP, rules.UDP, rules.L3},
+		IP:                    ipToUse,
+		AddressName:           ipv4AddressName,
+		ExistingRules:         existingRules,
 		ForwardingRuleDeleter: l4netlb.forwardingRules,
 	})
 	if err != nil {
@@ -224,32 +230,10 @@ func (l4netlb *L4NetLB) ensureIPv4ForwardingRule(bsLink string) (*composite.Forw
 	}
 
 	existingFwdRule := rules.Legacy
-	ipToUse := addrHandle.IP
 	isIPManaged := addrHandle.Managed
-	netTier, _ := annotations.NetworkTier(l4netlb.Service)
-	svcPorts := l4netlb.Service.Spec.Ports
-	ports := utils.GetPorts(svcPorts)
-	portRange := utils.MinMaxPortRange(svcPorts)
-	protocol := utils.GetProtocol(svcPorts)
-	serviceKey := utils.ServiceKeyFunc(l4netlb.Service.Namespace, l4netlb.Service.Name)
-	frDesc, err := utils.MakeL4LBServiceDescription(serviceKey, ipToUse, version, false, utils.XLB)
+	newFwdRule, err := l4netlb.buildExpectedIPv4ForwardingRule(bsLink, addrHandle.IP)
 	if err != nil {
-		return nil, address.IPAddrUndefined, l4utils.ResourceResync, fmt.Errorf("Failed to compute description for forwarding rule %s, err: %w", frName,
-			err)
-	}
-	newFwdRule := &composite.ForwardingRule{
-		Name:                frName,
-		Description:         frDesc,
-		IPAddress:           ipToUse,
-		IPProtocol:          string(protocol),
-		PortRange:           portRange,
-		LoadBalancingScheme: string(cloud.SchemeExternal),
-		BackendService:      bsLink,
-		NetworkTier:         netTier.ToGCEValue(),
-	}
-	if len(ports) <= maxForwardedPorts && flags.F.EnableDiscretePortForwarding {
-		newFwdRule.Ports = ports
-		newFwdRule.PortRange = ""
+		return nil, address.IPAddrUndefined, l4utils.ResourceResync, err
 	}
 
 	if existingFwdRule != nil {
@@ -297,6 +281,41 @@ func (l4netlb *L4NetLB) ensureIPv4ForwardingRule(bsLink string) (*composite.Forw
 		return nil, address.IPAddrUndefined, l4utils.ResourceUpdate, fmt.Errorf("forwarding rule %s not found", newFwdRule.Name)
 	}
 	return createdFr, isIPManaged, l4utils.ResourceUpdate, err
+}
+
+// buildExpectedIPv4ForwardingRule returns the single protocol IPv4 forwarding rule of
+// the Service, pointing at the backend service bsLink, with ipToUse as its IPAddress
+// and in its description. An empty ipToUse leaves the choice of the IP to GCE. It
+// calls no API.
+func (l4netlb *L4NetLB) buildExpectedIPv4ForwardingRule(bsLink, ipToUse string) (*composite.ForwardingRule, error) {
+	// version used for creating the forwarding rule.
+	version := meta.VersionGA
+	frName := l4netlb.frName()
+	netTier, _ := annotations.NetworkTier(l4netlb.Service)
+	svcPorts := l4netlb.Service.Spec.Ports
+	ports := utils.GetPorts(svcPorts)
+	portRange := utils.MinMaxPortRange(svcPorts)
+	protocol := utils.GetProtocol(svcPorts)
+	serviceKey := utils.ServiceKeyFunc(l4netlb.Service.Namespace, l4netlb.Service.Name)
+	frDesc, err := utils.MakeL4LBServiceDescription(serviceKey, ipToUse, version, false, utils.XLB)
+	if err != nil {
+		return nil, fmt.Errorf("Failed to compute description for forwarding rule %s, err: %w", frName, err)
+	}
+	fr := &composite.ForwardingRule{
+		Name:                frName,
+		Description:         frDesc,
+		IPAddress:           ipToUse,
+		IPProtocol:          string(protocol),
+		PortRange:           portRange,
+		LoadBalancingScheme: string(cloud.SchemeExternal),
+		BackendService:      bsLink,
+		NetworkTier:         netTier.ToGCEValue(),
+	}
+	if len(ports) <= maxForwardedPorts && flags.F.EnableDiscretePortForwarding {
+		fr.Ports = ports
+		fr.PortRange = ""
+	}
+	return fr, nil
 }
 
 func (l4netlb *L4NetLB) updateForwardingRule(existingFwdRule, newFr *composite.ForwardingRule, frLogger klog.Logger) error {
