@@ -1893,3 +1893,120 @@ func setNodeInternalIPs(t *testing.T, nodeIndexer cache.Indexer, nodeName string
 		t.Fatalf("Failed to update node %q, err: %v", nodeName, err)
 	}
 }
+
+func TestValidateEndpointsDualStack(t *testing.T) {
+	t.Parallel()
+
+	instance1 := negtypes.TestInstance1
+	nonDefaultSubnetInstance := negtypes.TestNonDefaultSubnetInstance
+	nonDefaultSubnetPod := negtypes.TestNonDefaultSubnetPod
+	duplicatePodName := "pod2-duplicate"
+
+	svcPort := negtypes.NegSyncerKey{
+		Namespace: testServiceNamespace,
+		Name:      testServiceName,
+		NegType:   negtypes.VmIpPortEndpointType,
+		PortTuple: negtypes.SvcPortTuple{Port: 80, TargetPort: "8080"},
+		NegName:   testNegName,
+	}
+
+	testContext := negtypes.NewTestContext()
+	podLister := testContext.PodInformer.GetIndexer()
+	addPodsToLister(podLister, getDefaultEndpointSlices())
+	for _, p := range []*v1.Pod{
+		{
+			ObjectMeta: metav1.ObjectMeta{Namespace: testServiceNamespace, Name: duplicatePodName},
+			Spec:       v1.PodSpec{NodeName: instance1},
+			Status:     v1.PodStatus{Phase: v1.PodRunning, PodIP: "10.100.1.2", PodIPs: []v1.PodIP{{IP: "10.100.1.2"}, {IP: "2001:db8::2"}}},
+		},
+		{
+			ObjectMeta: metav1.ObjectMeta{Namespace: testServiceNamespace, Name: nonDefaultSubnetPod},
+			Spec:       v1.PodSpec{NodeName: nonDefaultSubnetInstance},
+			Status:     v1.PodStatus{Phase: v1.PodRunning, PodIP: "10.200.1.1", PodIPs: []v1.PodIP{{IP: "10.200.1.1"}, {IP: "2001:db8::9"}}},
+		},
+	} {
+		if err := podLister.Add(p); err != nil {
+			t.Fatalf("podLister.Add(%q) failed: %v", p.Name, err)
+		}
+	}
+
+	zonegetter.PopulateFakeNodeInformer(testContext.NodeInformer, true)
+	zoneGetter, err := zonegetter.NewFakeZoneGetter(testContext.NodeInformer, zonegetter.FakeNodeTopologyInformer(), defaultTestSubnetURL, false)
+	if err != nil {
+		t.Fatalf("zonegetter.NewFakeZoneGetter() failed: %v", err)
+	}
+	zoneGetterMSC, err := zonegetter.NewFakeZoneGetter(testContext.NodeInformer, zonegetter.FakeNodeTopologyInformer(), defaultTestSubnetURL, true)
+	if err != nil {
+		t.Fatalf("zonegetter.NewFakeZoneGetter(msc) failed: %v", err)
+	}
+
+	healthySlices := []*discovery.EndpointSlice{
+		makeDualStackEndpointSlice("eps-v4", discovery.AddressTypeIPv4, makeTestEndpoint("10.100.1.1", instance1, "pod1"), makeTestEndpoint("10.100.1.2", instance1, "pod2")),
+		makeDualStackEndpointSlice("eps-v6", discovery.AddressTypeIPv6, makeTestEndpoint("2001:db8::1", instance1, "pod1"), makeTestEndpoint("2001:db8::2", instance1, "pod2")),
+	}
+
+	testCases := []struct {
+		name               string
+		enableMSC          bool
+		slices             []*discovery.EndpointSlice
+		extraEndpointCount int
+		wantExcluded       int
+		wantErr            error
+	}{
+		{
+			name:         "dual_stack_healthy",
+			slices:       healthySlices,
+			wantExcluded: 2,
+		},
+		{
+			name: "dual_stack_with_genuine_duplicate",
+			slices: []*discovery.EndpointSlice{
+				makeDualStackEndpointSlice("eps-v4", discovery.AddressTypeIPv4, makeTestEndpoint("10.100.1.1", instance1, "pod1"), makeTestEndpoint("10.100.1.2", instance1, "pod2"), makeTestEndpoint("10.100.1.2", instance1, duplicatePodName)),
+				makeDualStackEndpointSlice("eps-v6", discovery.AddressTypeIPv6, makeTestEndpoint("2001:db8::1", instance1, "pod1"), makeTestEndpoint("2001:db8::2", instance1, "pod2"), makeTestEndpoint("2001:db8::2", instance1, duplicatePodName)),
+			},
+			wantExcluded: 4,
+		},
+		{
+			name:      "dual_stack_with_non_default_subnet_msc",
+			enableMSC: true,
+			slices: []*discovery.EndpointSlice{
+				makeDualStackEndpointSlice("eps-v4", discovery.AddressTypeIPv4, makeTestEndpoint("10.100.1.1", instance1, "pod1"), makeTestEndpoint("10.100.1.2", instance1, "pod2"), makeTestEndpoint("10.200.1.1", nonDefaultSubnetInstance, nonDefaultSubnetPod)),
+				makeDualStackEndpointSlice("eps-v6", discovery.AddressTypeIPv6, makeTestEndpoint("2001:db8::1", instance1, "pod1"), makeTestEndpoint("2001:db8::2", instance1, "pod2"), makeTestEndpoint("2001:db8::9", nonDefaultSubnetInstance, nonDefaultSubnetPod)),
+			},
+			wantExcluded: 4,
+		},
+		{
+			name:               "dual_stack_count_mismatch",
+			slices:             healthySlices,
+			extraEndpointCount: 1,
+			wantExcluded:       2,
+			wantErr:            negtypes.ErrEPCountsDiffer,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			zg := zoneGetter
+			if tc.enableMSC {
+				zg = zoneGetterMSC
+			}
+			ec := NewL7EndpointsCalculator(zg, podLister, testContext.NodeInformer.GetIndexer(), testContext.ServiceInformer.GetIndexer(), svcPort, klog.TODO(), true, metricscollector.FakeSyncerMetrics(), testContext.NegMetrics)
+			ec.enableMultiSubnetCluster = tc.enableMSC
+
+			endpointData := negtypes.EndpointsDataFromEndpointSlices(tc.slices)
+			_, endpointPodMap, gotExcluded, err := ec.CalculateEndpoints(endpointData, nil)
+			if err != nil {
+				t.Fatalf("CalculateEndpoints(%s) returned unexpected error: %v", tc.name, err)
+			}
+			if gotExcluded != tc.wantExcluded {
+				t.Errorf("CalculateEndpoints(%s) endpointsExcludedInCalculation = %d, want %d", tc.name, gotExcluded, tc.wantExcluded)
+			}
+			for i := 0; i < tc.extraEndpointCount; i++ {
+				endpointData[0].Addresses = append(endpointData[0].Addresses, negtypes.AddressData{})
+			}
+			if gotErr := ec.ValidateEndpoints(endpointData, endpointPodMap, gotExcluded); !errors.Is(gotErr, tc.wantErr) {
+				t.Errorf("ValidateEndpoints(%s) = %v, want %v", tc.name, gotErr, tc.wantErr)
+			}
+		})
+	}
+}

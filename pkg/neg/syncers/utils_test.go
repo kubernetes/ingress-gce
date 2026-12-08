@@ -5166,3 +5166,283 @@ func TestEnsureNetworkEndpointGroupNoHijackOfExistingNEG(t *testing.T) {
 		})
 	}
 }
+
+func TestToZoneNetworkEndpointMapDualStackCounts(t *testing.T) {
+	t.Parallel()
+
+	nodeInformer := zonegetter.FakeNodeInformer()
+	for _, n := range []*v1.Node{
+		{
+			ObjectMeta: metav1.ObjectMeta{Name: "instance1"},
+			Spec: v1.NodeSpec{
+				ProviderID: fmt.Sprintf("gce://foo-project/%s/instance1", negtypes.TestZone1),
+				PodCIDR:    "10.100.1.0/24",
+				PodCIDRs:   []string{"10.100.1.0/24", "2001:db8:1::/64"},
+			},
+		},
+		{
+			ObjectMeta: metav1.ObjectMeta{Name: "instance2"},
+			Spec: v1.NodeSpec{
+				ProviderID: fmt.Sprintf("gce://foo-project/%s/instance2", negtypes.TestZone2),
+				PodCIDR:    "10.100.2.0/24",
+				PodCIDRs:   []string{"10.100.2.0/24", "2001:db8:2::/64"},
+			},
+		},
+	} {
+		if err := nodeInformer.GetIndexer().Add(n); err != nil {
+			t.Fatalf("nodeInformer.GetIndexer().Add(%q) failed: %v", n.Name, err)
+		}
+	}
+	zoneGetter, err := zonegetter.NewFakeZoneGetter(nodeInformer, zonegetter.FakeNodeTopologyInformer(), defaultTestSubnetURL, false)
+	if err != nil {
+		t.Fatalf("zonegetter.NewFakeZoneGetter() failed: %v", err)
+	}
+
+	testContext := negtypes.NewTestContext()
+	podLister := testContext.PodInformer.GetIndexer()
+	serviceLister := testContext.ServiceInformer.GetIndexer()
+	svcLabels := map[string]string{"app": "dualstack"}
+	if err := serviceLister.Add(&v1.Service{
+		ObjectMeta: metav1.ObjectMeta{Namespace: testServiceNamespace, Name: testServiceName},
+		Spec:       v1.ServiceSpec{Selector: svcLabels},
+	}); err != nil {
+		t.Fatalf("serviceLister.Add() failed: %v", err)
+	}
+	makePod := func(name, node string, ips ...string) *v1.Pod {
+		var podIPs []v1.PodIP
+		for _, ip := range ips {
+			podIPs = append(podIPs, v1.PodIP{IP: ip})
+		}
+		return &v1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Namespace: testServiceNamespace, Name: name, Labels: svcLabels},
+			Spec:       v1.PodSpec{NodeName: node},
+			Status:     v1.PodStatus{Phase: v1.PodRunning, PodIP: ips[0], PodIPs: podIPs},
+		}
+	}
+	for _, p := range []*v1.Pod{
+		makePod("pod1", "instance1", "10.100.1.1", "2001:db8:1::1"),
+		makePod("pod1-dup", "instance1", "10.100.1.1", "2001:db8:1::1"),
+		makePod("pod2", "instance2", "10.100.2.1", "2001:db8:2::1"),
+		makePod("pod-v6only", "instance2", "2001:db8:2::9"),
+	} {
+		if err := podLister.Add(p); err != nil {
+			t.Fatalf("podLister.Add(%q) failed: %v", p.Name, err)
+		}
+	}
+
+	makeSlice := makeDualStackEndpointSlice
+	makeEP := makeTestEndpoint
+
+	type wantResult struct {
+		podMap   negtypes.EndpointPodMap
+		epCount  negtypes.StateCountMap
+		epsCount negtypes.StateCountMap
+		merged   int
+	}
+
+	nePod1DS := negtypes.NetworkEndpoint{IP: "10.100.1.1", IPv6: "2001:db8:1::1", Port: "80", Node: "instance1"}
+	nePod2DS := negtypes.NetworkEndpoint{IP: "10.100.2.1", IPv6: "2001:db8:2::1", Port: "80", Node: "instance2"}
+	nePod1V4 := negtypes.NetworkEndpoint{IP: "10.100.1.1", Port: "80", Node: "instance1"}
+	nePod2V4 := negtypes.NetworkEndpoint{IP: "10.100.2.1", Port: "80", Node: "instance2"}
+	nePodV6Only := negtypes.NetworkEndpoint{IPv6: "2001:db8:2::9", Port: "80", Node: "instance2"}
+	nePod2BadV6 := negtypes.NetworkEndpoint{IP: "10.100.2.1", IPv6: "2001:db8:2::99", Port: "80", Node: "instance2"}
+
+	pod1NN := types.NamespacedName{Namespace: testServiceNamespace, Name: "pod1"}
+	pod2NN := types.NamespacedName{Namespace: testServiceNamespace, Name: "pod2"}
+	podV6OnlyNN := types.NamespacedName{Namespace: testServiceNamespace, Name: "pod-v6only"}
+
+	wantHealthyDS := wantResult{
+		podMap:   negtypes.EndpointPodMap{nePod1DS: pod1NN, nePod2DS: pod2NN},
+		epCount:  negtypes.StateCountMap{negtypes.Total: 2},
+		epsCount: negtypes.StateCountMap{negtypes.Total: 2},
+		merged:   2,
+	}
+	wantDupDiffPods := wantResult{
+		podMap:   negtypes.EndpointPodMap{nePod1DS: pod1NN},
+		epCount:  negtypes.StateCountMap{negtypes.Total: 2, negtypes.Duplicate: 1},
+		epsCount: negtypes.StateCountMap{negtypes.Total: 2, negtypes.Duplicate: 1},
+		merged:   2,
+	}
+	wantDupSamePod := wantResult{
+		podMap:   negtypes.EndpointPodMap{nePod1DS: pod1NN},
+		epCount:  negtypes.StateCountMap{negtypes.Total: 2, negtypes.Duplicate: 1},
+		epsCount: negtypes.StateCountMap{negtypes.Total: 2, negtypes.Duplicate: 1},
+		merged:   1,
+	}
+	wantSingleStack := wantResult{
+		podMap:   negtypes.EndpointPodMap{nePod1V4: pod1NN, nePod2V4: pod2NN},
+		epCount:  negtypes.StateCountMap{negtypes.Total: 2},
+		epsCount: negtypes.StateCountMap{negtypes.Total: 2},
+	}
+
+	testCases := []struct {
+		name               string
+		enableDualStackNEG bool
+		slices             []*discovery.EndpointSlice
+		wantNormal         wantResult
+		wantDegraded       wantResult
+	}{
+		{
+			name:               "dual_stack_ipv4_then_ipv6",
+			enableDualStackNEG: true,
+			slices: []*discovery.EndpointSlice{
+				makeSlice("eps-v4", discovery.AddressTypeIPv4, makeEP("10.100.1.1", "instance1", "pod1"), makeEP("10.100.2.1", "instance2", "pod2")),
+				makeSlice("eps-v6", discovery.AddressTypeIPv6, makeEP("2001:db8:1::1", "instance1", "pod1"), makeEP("2001:db8:2::1", "instance2", "pod2")),
+			},
+			wantNormal:   wantHealthyDS,
+			wantDegraded: wantHealthyDS,
+		},
+		{
+			name:               "dual_stack_ipv6_then_ipv4",
+			enableDualStackNEG: true,
+			slices: []*discovery.EndpointSlice{
+				makeSlice("eps-v6", discovery.AddressTypeIPv6, makeEP("2001:db8:1::1", "instance1", "pod1"), makeEP("2001:db8:2::1", "instance2", "pod2")),
+				makeSlice("eps-v4", discovery.AddressTypeIPv4, makeEP("10.100.1.1", "instance1", "pod1"), makeEP("10.100.2.1", "instance2", "pod2")),
+			},
+			wantNormal:   wantHealthyDS,
+			wantDegraded: wantHealthyDS,
+		},
+		{
+			name:               "dual_stack_genuine_duplicate_different_pods",
+			enableDualStackNEG: true,
+			slices: []*discovery.EndpointSlice{
+				makeSlice("eps-v4", discovery.AddressTypeIPv4, makeEP("10.100.1.1", "instance1", "pod1-dup"), makeEP("10.100.1.1", "instance1", "pod1")),
+				makeSlice("eps-v6", discovery.AddressTypeIPv6, makeEP("2001:db8:1::1", "instance1", "pod1-dup"), makeEP("2001:db8:1::1", "instance1", "pod1")),
+			},
+			wantNormal:   wantDupDiffPods,
+			wantDegraded: wantDupDiffPods,
+		},
+		{
+			name:               "dual_stack_genuine_duplicate_same_pod_in_ipv4",
+			enableDualStackNEG: true,
+			slices: []*discovery.EndpointSlice{
+				makeSlice("eps-v4", discovery.AddressTypeIPv4, makeEP("10.100.1.1", "instance1", "pod1"), makeEP("10.100.1.1", "instance1", "pod1")),
+				makeSlice("eps-v6", discovery.AddressTypeIPv6, makeEP("2001:db8:1::1", "instance1", "pod1")),
+			},
+			wantNormal:   wantDupSamePod,
+			wantDegraded: wantDupSamePod,
+		},
+		{
+			name:               "dual_stack_genuine_duplicate_same_pod_in_ipv6",
+			enableDualStackNEG: true,
+			slices: []*discovery.EndpointSlice{
+				makeSlice("eps-v4", discovery.AddressTypeIPv4, makeEP("10.100.1.1", "instance1", "pod1")),
+				makeSlice("eps-v6", discovery.AddressTypeIPv6, makeEP("2001:db8:1::1", "instance1", "pod1"), makeEP("2001:db8:1::1", "instance1", "pod1")),
+			},
+			wantNormal:   wantDupSamePod,
+			wantDegraded: wantDupSamePod,
+		},
+		{
+			name:               "dual_stack_with_ipv6_only_pod",
+			enableDualStackNEG: true,
+			slices: []*discovery.EndpointSlice{
+				makeSlice("eps-v4", discovery.AddressTypeIPv4, makeEP("10.100.1.1", "instance1", "pod1")),
+				makeSlice("eps-v6", discovery.AddressTypeIPv6, makeEP("2001:db8:1::1", "instance1", "pod1"), makeEP("2001:db8:2::9", "instance2", "pod-v6only")),
+			},
+			wantNormal: wantResult{
+				podMap:   negtypes.EndpointPodMap{nePod1DS: pod1NN, nePodV6Only: podV6OnlyNN},
+				epCount:  negtypes.StateCountMap{negtypes.Total: 2},
+				epsCount: negtypes.StateCountMap{negtypes.Total: 2},
+				merged:   1,
+			},
+			wantDegraded: wantResult{
+				podMap:   negtypes.EndpointPodMap{nePod1DS: pod1NN},
+				epCount:  negtypes.StateCountMap{negtypes.Total: 2, negtypes.IPInvalid: 1},
+				epsCount: negtypes.StateCountMap{negtypes.Total: 2, negtypes.IPInvalid: 1},
+				merged:   1,
+			},
+		},
+		{
+			name:               "dual_stack_degraded_ip_mismatch_counted_once",
+			enableDualStackNEG: true,
+			slices: []*discovery.EndpointSlice{
+				makeSlice("eps-v4", discovery.AddressTypeIPv4, makeEP("10.100.1.1", "instance1", "pod1"), makeEP("10.100.2.1", "instance2", "pod2")),
+				makeSlice("eps-v6", discovery.AddressTypeIPv6, makeEP("2001:db8:1::1", "instance1", "pod1"), makeEP("2001:db8:2::99", "instance2", "pod2")),
+			},
+			wantNormal: wantResult{
+				podMap:   negtypes.EndpointPodMap{nePod1DS: pod1NN, nePod2BadV6: pod2NN},
+				epCount:  negtypes.StateCountMap{negtypes.Total: 2},
+				epsCount: negtypes.StateCountMap{negtypes.Total: 2},
+				merged:   2,
+			},
+			wantDegraded: wantResult{
+				podMap:   negtypes.EndpointPodMap{nePod1DS: pod1NN},
+				epCount:  negtypes.StateCountMap{negtypes.Total: 2, negtypes.IPNotFromPod: 1},
+				epsCount: negtypes.StateCountMap{negtypes.Total: 2, negtypes.IPNotFromPod: 1},
+				merged:   2,
+			},
+		},
+		{
+			name:               "single_stack_skips_ipv6_slice",
+			enableDualStackNEG: false,
+			slices: []*discovery.EndpointSlice{
+				makeSlice("eps-v4", discovery.AddressTypeIPv4, makeEP("10.100.1.1", "instance1", "pod1"), makeEP("10.100.2.1", "instance2", "pod2")),
+				makeSlice("eps-v6", discovery.AddressTypeIPv6, makeEP("2001:db8:1::1", "instance1", "pod1"), makeEP("2001:db8:2::1", "instance2", "pod2")),
+			},
+			wantNormal:   wantSingleStack,
+			wantDegraded: wantSingleStack,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			eds := negtypes.EndpointsDataFromEndpointSlices(tc.slices)
+
+			got, err := toZoneNetworkEndpointMap(eds, zoneGetter, podLister, "", negtypes.VmIpPortEndpointType, tc.enableDualStackNEG, false, klog.TODO(), testContext.NegMetrics)
+			if err != nil {
+				t.Fatalf("toZoneNetworkEndpointMap(%s) returned unexpected error: %v", tc.name, err)
+			}
+			if diff := cmp.Diff(tc.wantNormal.podMap, got.EndpointPodMap); diff != "" {
+				t.Errorf("toZoneNetworkEndpointMap(%s) EndpointPodMap diff (-want +got):\n%s", tc.name, diff)
+			}
+			if diff := cmp.Diff(tc.wantNormal.epCount, got.EPCount); diff != "" {
+				t.Errorf("toZoneNetworkEndpointMap(%s) EPCount diff (-want +got):\n%s", tc.name, diff)
+			}
+			if diff := cmp.Diff(tc.wantNormal.epsCount, got.EPSCount); diff != "" {
+				t.Errorf("toZoneNetworkEndpointMap(%s) EPSCount diff (-want +got):\n%s", tc.name, diff)
+			}
+			if got.MergedDualStackCount != tc.wantNormal.merged {
+				t.Errorf("toZoneNetworkEndpointMap(%s) MergedDualStackCount = %d, want %d", tc.name, got.MergedDualStackCount, tc.wantNormal.merged)
+			}
+
+			gotDegraded := toZoneNetworkEndpointMapDegradedMode(eds, zoneGetter, podLister, nodeInformer.GetIndexer(), serviceLister, "", negtypes.VmIpPortEndpointType, tc.enableDualStackNEG, false, klog.TODO(), testContext.NegMetrics)
+			if diff := cmp.Diff(tc.wantDegraded.podMap, gotDegraded.EndpointPodMap); diff != "" {
+				t.Errorf("toZoneNetworkEndpointMapDegradedMode(%s) EndpointPodMap diff (-want +got):\n%s", tc.name, diff)
+			}
+			if diff := cmp.Diff(tc.wantDegraded.epCount, gotDegraded.EPCount); diff != "" {
+				t.Errorf("toZoneNetworkEndpointMapDegradedMode(%s) EPCount diff (-want +got):\n%s", tc.name, diff)
+			}
+			if diff := cmp.Diff(tc.wantDegraded.epsCount, gotDegraded.EPSCount); diff != "" {
+				t.Errorf("toZoneNetworkEndpointMapDegradedMode(%s) EPSCount diff (-want +got):\n%s", tc.name, diff)
+			}
+			if gotDegraded.MergedDualStackCount != tc.wantDegraded.merged {
+				t.Errorf("toZoneNetworkEndpointMapDegradedMode(%s) MergedDualStackCount = %d, want %d", tc.name, gotDegraded.MergedDualStackCount, tc.wantDegraded.merged)
+			}
+		})
+	}
+}
+
+func makeDualStackEndpointSlice(name string, addrType discovery.AddressType, eps ...discovery.Endpoint) *discovery.EndpointSlice {
+	portName, port80, proto := "", int32(80), v1.ProtocolTCP
+	return &discovery.EndpointSlice{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: testServiceNamespace,
+			Labels: map[string]string{
+				discovery.LabelServiceName: testServiceName,
+				discovery.LabelManagedBy:   managedByEPSControllerValue,
+			},
+		},
+		AddressType: addrType,
+		Endpoints:   eps,
+		Ports:       []discovery.EndpointPort{{Name: &portName, Port: &port80, Protocol: &proto}},
+	}
+}
+
+func makeTestEndpoint(ip, node, podName string) discovery.Endpoint {
+	return discovery.Endpoint{
+		Addresses: []string{ip},
+		NodeName:  &node,
+		TargetRef: &v1.ObjectReference{Namespace: testServiceNamespace, Name: podName},
+	}
+}
