@@ -37,10 +37,11 @@ type frRef struct {
 	raw string
 }
 
-// parseFRRefs parses the comma separated forwarding rule references of the
-// annotation. A reference is either a forwarding rule name, in the given
-// region, or a forwarding rule URL. Duplicate references are skipped.
-func parseFRRefs(annotation, region string, svcLogger klog.Logger) ([]frRef, []error) {
+// parseFRRefs parses the comma separated forwarding rule references of the annotation.
+// A reference is either a forwarding rule name, in the given region,
+// or a forwarding rule URL in the given project.
+// Duplicate references are skipped.
+func parseFRRefs(annotation, projectID, region string, svcLogger klog.Logger) ([]frRef, []error) {
 	if annotation == "" {
 		return nil, nil
 	}
@@ -60,6 +61,11 @@ func parseFRRefs(annotation, region string, svcLogger klog.Logger) ([]frRef, []e
 				errs = append(errs, fmt.Errorf("failed to parse forwarding rule reference URL %s: %w", raw, err))
 				continue
 			}
+			if err := validateFRResourceID(resourceID, raw, projectID); err != nil {
+				svcLogger.Error(err, "Invalid forwarding rule reference URL", "frRef", raw)
+				errs = append(errs, err)
+				continue
+			}
 			key = resourceID.Key
 		} else {
 			key = meta.RegionalKey(raw, region)
@@ -73,6 +79,24 @@ func parseFRRefs(annotation, region string, svcLogger klog.Logger) ([]frRef, []e
 		refs = append(refs, frRef{key: key, raw: raw})
 	}
 	return refs, errs
+}
+
+// validateFRResourceID checks that a parsed forwarding rule resource URL
+// refers to a regional or global forwarding rule in the cluster's project.
+func validateFRResourceID(resourceID *cloud.ResourceID, raw, projectID string) error {
+	if resourceID == nil || resourceID.Key == nil || resourceID.Key.Name == "" {
+		return fmt.Errorf("invalid forwarding rule reference URL %s: missing resource key", raw)
+	}
+	if resourceID.Resource != "forwardingRules" {
+		return fmt.Errorf("invalid forwarding rule reference URL %s: expected resource type forwardingRules, got %q", raw, resourceID.Resource)
+	}
+	if resourceID.Key.Type() == meta.Zonal {
+		return fmt.Errorf("invalid forwarding rule reference URL %s: zonal forwarding rules are not supported", raw)
+	}
+	if resourceID.ProjectID != "" && projectID != "" && resourceID.ProjectID != projectID {
+		return fmt.Errorf("invalid forwarding rule reference URL %s: project %q does not match cluster project %q", raw, resourceID.ProjectID, projectID)
+	}
+	return nil
 }
 
 // sortFRRefs sorts the references alphabetically, so that the forwarding
