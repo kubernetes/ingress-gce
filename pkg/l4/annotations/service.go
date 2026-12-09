@@ -178,6 +178,18 @@ func WantsL4NetLB(service *v1.Service) (bool, string) {
 	return ltype != LBTypeInternal, fmt.Sprintf("Type : %s, LBType : %s", service.Spec.Type, ltype)
 }
 
+// WantsL4StandaloneNEG checks if the given service is a LoadBalancer service
+// using the Standalone NEG loadBalancerClass.
+func WantsL4StandaloneNEG(service *v1.Service) bool {
+	if service == nil {
+		return false
+	}
+	if service.Spec.Type != v1.ServiceTypeLoadBalancer {
+		return false
+	}
+	return HasLoadBalancerClass(service, StandalonePassthroughNegLoadBalancerClass)
+}
+
 // HasRBSAnnotation checks if the given service has the RBS annotation.
 func HasRBSAnnotation(service *v1.Service) bool {
 	if service == nil {

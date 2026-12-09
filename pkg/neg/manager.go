@@ -369,7 +369,7 @@ func (manager *syncerManager) updatePreprovisioningZones(key serviceKey, negType
 			case negtypes.VmIpPortEndpointType:
 				zones, parseErr = negannotation.GetPreprovisioningZonesAnnotation(service)
 			case negtypes.VmIpEndpointType:
-				if l4annotations.HasLoadBalancerClass(service, l4annotations.StandalonePassthroughNegLoadBalancerClass) {
+				if l4annotations.WantsL4StandaloneNEG(service) {
 					zones, parseErr = l4annotations.StandaloneNEGPreprovisioningZonesAnnotation(service)
 				}
 			}

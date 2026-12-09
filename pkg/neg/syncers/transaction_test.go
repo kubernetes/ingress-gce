@@ -6993,6 +6993,7 @@ func TestL4StandaloneNEGPreprovisioning(t *testing.T) {
 		additionalSubnet         bool
 		customName               string
 		negBindingName           string
+		svcType                  corev1.ServiceType
 		lbClass                  *string
 		annotations              map[string]string
 		zonesErr                 error
@@ -7181,6 +7182,20 @@ func TestL4StandaloneNEGPreprovisioning(t *testing.T) {
 				{name: testL4NegName, zone: negtypes.TestZone1, state: negv1beta1.ActiveState},
 			},
 		},
+		{
+			desc:                   "non-LoadBalancer service with standalone class ignores standalone zones annotation",
+			enableL4StandaloneNEGs: true,
+			enableL4Preprov:        true,
+			nodeZones:              []string{negtypes.TestZone1},
+			svcType:                corev1.ServiceTypeClusterIP,
+			lbClass:                &standaloneClass,
+			annotations: map[string]string{
+				l4annotations.StandalonePassthroughLBNegZonesKey: "*",
+			},
+			wantNEGs: []negExpectation{
+				{name: testL4NegName, zone: negtypes.TestZone1, state: negv1beta1.ActiveState},
+			},
+		},
 	}
 
 	for _, tc := range testCases {
@@ -7227,6 +7242,10 @@ func TestL4StandaloneNEGPreprovisioning(t *testing.T) {
 				zonegetter.SetNodeTopologyHasSynced(zg, func() bool { return true })
 			}
 
+			svcType := tc.svcType
+			if svcType == "" {
+				svcType = corev1.ServiceTypeLoadBalancer
+			}
 			svc := &corev1.Service{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:        ts.Name,
@@ -7234,7 +7253,7 @@ func TestL4StandaloneNEGPreprovisioning(t *testing.T) {
 					Annotations: tc.annotations,
 				},
 				Spec: corev1.ServiceSpec{
-					Type:              corev1.ServiceTypeLoadBalancer,
+					Type:              svcType,
 					LoadBalancerClass: tc.lbClass,
 				},
 			}

@@ -64,7 +64,7 @@ type unusableHealthCheck struct {
 // annotation. It returns the load balancing schemes of the usable forwarding
 // rules.
 func (c *Controller) syncLoadBalancer(svc *v1.Service, svcLogger klog.Logger) (sets.Set[string], error) {
-	refs, parseErrs := parseFRRefs(svc.Annotations[annotations.CustomForwardingRuleKey], c.ctx.Cloud.Region(), svcLogger)
+	refs, parseErrs := parseFRRefs(svc.Annotations[annotations.CustomForwardingRuleKey], c.ctx.Cloud.ProjectID(), c.ctx.Cloud.Region(), svcLogger)
 	if len(refs) == 0 && len(parseErrs) == 0 {
 		return nil, c.clearNoForwardingRuleRef(svc, svcLogger)
 	}

@@ -46,6 +46,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/wait"
 	ccontext "k8s.io/ingress-gce/pkg/context"
+	"k8s.io/ingress-gce/pkg/l4/annotations"
 	l4metrics "k8s.io/ingress-gce/pkg/l4/metrics"
 	"k8s.io/ingress-gce/pkg/l4/resources"
 	"k8s.io/ingress-gce/pkg/utils"
@@ -141,7 +142,7 @@ func (c *Controller) sync(key string, svcLogger klog.Logger) error {
 		c.ctx.L4Metrics.DeleteL4StandaloneNEGService(key)
 		return nil
 	}
-	if !wantsStandaloneNEGLB(svc) {
+	if !annotations.WantsL4StandaloneNEG(svc) {
 		svcLogger.V(3).Info("Ignoring sync: service does not match standalone LB criteria")
 		c.ctx.L4Metrics.DeleteL4StandaloneNEGService(key)
 		return c.removeLoadBalancer(svc, svcLogger)

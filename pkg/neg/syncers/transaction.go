@@ -631,7 +631,7 @@ func (s *transactionSyncer) getPreprovisioningZones() []string {
 			return nil
 		}
 		service := getService(s.serviceLister, s.Namespace, s.Name, s.logger, s.negMetrics)
-		if service == nil || !l4annotations.HasLoadBalancerClass(service, l4annotations.StandalonePassthroughNegLoadBalancerClass) {
+		if !l4annotations.WantsL4StandaloneNEG(service) {
 			return nil
 		}
 		preprovisioningZones, preprovErr = l4annotations.GetStandaloneNEGPreprovisioningZones(service, s.cloud)

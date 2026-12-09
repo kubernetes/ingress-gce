@@ -412,3 +412,75 @@ func TestGetIPCollection(t *testing.T) {
 		})
 	}
 }
+
+func TestWantsL4StandaloneNEG(t *testing.T) {
+	standaloneClass := StandalonePassthroughNegLoadBalancerClass
+	otherClass := RegionalExternalLoadBalancerClass
+
+	for _, tc := range []struct {
+		desc string
+		svc  *v1.Service
+		want bool
+	}{
+		{
+			desc: "nil service",
+			svc:  nil,
+			want: false,
+		},
+		{
+			desc: "LoadBalancer with standalone class",
+			svc: &v1.Service{
+				Spec: v1.ServiceSpec{
+					Type:              v1.ServiceTypeLoadBalancer,
+					LoadBalancerClass: &standaloneClass,
+				},
+			},
+			want: true,
+		},
+		{
+			desc: "ClusterIP with standalone class",
+			svc: &v1.Service{
+				Spec: v1.ServiceSpec{
+					Type:              v1.ServiceTypeClusterIP,
+					LoadBalancerClass: &standaloneClass,
+				},
+			},
+			want: false,
+		},
+		{
+			desc: "NodePort with standalone class",
+			svc: &v1.Service{
+				Spec: v1.ServiceSpec{
+					Type:              v1.ServiceTypeNodePort,
+					LoadBalancerClass: &standaloneClass,
+				},
+			},
+			want: false,
+		},
+		{
+			desc: "LoadBalancer with nil class",
+			svc: &v1.Service{
+				Spec: v1.ServiceSpec{
+					Type: v1.ServiceTypeLoadBalancer,
+				},
+			},
+			want: false,
+		},
+		{
+			desc: "LoadBalancer with other class",
+			svc: &v1.Service{
+				Spec: v1.ServiceSpec{
+					Type:              v1.ServiceTypeLoadBalancer,
+					LoadBalancerClass: &otherClass,
+				},
+			},
+			want: false,
+		},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			if got := WantsL4StandaloneNEG(tc.svc); got != tc.want {
+				t.Errorf("WantsL4StandaloneNEG() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
