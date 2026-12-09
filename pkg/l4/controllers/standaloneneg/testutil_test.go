@@ -63,8 +63,9 @@ func standaloneSvc(frRefs string, opts ...svcOption) *v1.Service {
 			Annotations: map[string]string{annotations.CustomForwardingRuleKey: frRefs},
 		},
 		Spec: v1.ServiceSpec{
-			Type:              v1.ServiceTypeLoadBalancer,
-			LoadBalancerClass: &lbClass,
+			Type:                  v1.ServiceTypeLoadBalancer,
+			LoadBalancerClass:     &lbClass,
+			ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
 		},
 	}
 	for _, opt := range opts {
@@ -94,6 +95,12 @@ func withServicePorts(ports ...v1.ServicePort) svcOption {
 func withIPFamilies(families ...v1.IPFamily) svcOption {
 	return func(svc *v1.Service) {
 		svc.Spec.IPFamilies = families
+	}
+}
+
+func withExternalTrafficPolicy(policy v1.ServiceExternalTrafficPolicy) svcOption {
+	return func(svc *v1.Service) {
+		svc.Spec.ExternalTrafficPolicy = policy
 	}
 }
 

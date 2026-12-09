@@ -31,13 +31,14 @@ const (
 	// of the forwarding rules are programmed in the service status.
 	externalIPProgrammed = "ExternalIPProgrammed"
 
-	reasonIPProgrammed          = lbConditionReason("IPProgrammed")
-	reasonNoForwardingRuleRef   = lbConditionReason("NoForwardingRuleRef")
-	reasonUnsupportedLBType     = lbConditionReason("UnsupportedLBType")
-	reasonInvalidForwardingRule = lbConditionReason("InvalidForwardingRule")
-	reasonIPFamilyMismatch      = lbConditionReason("IPFamilyMismatch")
-	reasonBackendNotAttached    = lbConditionReason("BackendNotAttached")
-	reasonProviderError         = lbConditionReason("ProviderError")
+	reasonIPProgrammed                     = lbConditionReason("IPProgrammed")
+	reasonNoForwardingRuleRef              = lbConditionReason("NoForwardingRuleRef")
+	reasonUnsupportedExternalTrafficPolicy = lbConditionReason("UnsupportedExternalTrafficPolicy")
+	reasonUnsupportedLBType                = lbConditionReason("UnsupportedLBType")
+	reasonInvalidForwardingRule            = lbConditionReason("InvalidForwardingRule")
+	reasonIPFamilyMismatch                 = lbConditionReason("IPFamilyMismatch")
+	reasonBackendNotAttached               = lbConditionReason("BackendNotAttached")
+	reasonProviderError                    = lbConditionReason("ProviderError")
 )
 
 // lbConditionReason represents the reason for conditions created by the Standalone NEG Controller.
@@ -92,6 +93,8 @@ func messageForReason(reason lbConditionReason) string {
 	switch reason {
 	case reasonNoForwardingRuleRef:
 		return "Service is missing the custom forwarding rule reference"
+	case reasonUnsupportedExternalTrafficPolicy:
+		return "Only externalTrafficPolicy: Local is supported"
 	case reasonUnsupportedLBType:
 		return "The referenced forwarding rule has an unsupported load balancing scheme"
 	case reasonInvalidForwardingRule:

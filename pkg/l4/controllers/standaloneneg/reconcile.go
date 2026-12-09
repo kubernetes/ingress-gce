@@ -64,6 +64,9 @@ type unusableHealthCheck struct {
 // annotation. It returns the load balancing schemes of the usable forwarding
 // rules.
 func (c *Controller) syncLoadBalancer(svc *v1.Service, svcLogger klog.Logger) (sets.Set[string], error) {
+	if svc.Spec.ExternalTrafficPolicy != v1.ServiceExternalTrafficPolicyLocal {
+		return nil, c.clearUnsupportedExternalTrafficPolicy(svc, svcLogger)
+	}
 	refs, parseErrs := parseFRRefs(svc.Annotations[annotations.CustomForwardingRuleKey], c.ctx.Cloud.Region(), svcLogger)
 	if len(refs) == 0 && len(parseErrs) == 0 {
 		return nil, c.clearNoForwardingRuleRef(svc, svcLogger)
@@ -271,6 +274,21 @@ func lbIngresses(usable []usableFR) []v1.LoadBalancerIngress {
 		}
 	}
 	return ingresses
+}
+
+// clearUnsupportedExternalTrafficPolicy clears the status and the external
+// health check annotation of a service that does not use externalTrafficPolicy: Local.
+func (c *Controller) clearUnsupportedExternalTrafficPolicy(svc *v1.Service, svcLogger klog.Logger) error {
+	c.ctx.Recorder(svc.Namespace).Event(svc, v1.EventTypeWarning, "UnsupportedExternalTrafficPolicy", "Only externalTrafficPolicy: Local is supported")
+	svcLogger.V(4).Info("Service has unsupported externalTrafficPolicy; skipping", "externalTrafficPolicy", svc.Spec.ExternalTrafficPolicy)
+	cond := newConditionExternalIPProgrammedFalse(reasonUnsupportedExternalTrafficPolicy)
+	statusErr := servicestatus.Update(c.ctx.KubeClient.CoreV1(), svc, &v1.LoadBalancerStatus{}, []metav1.Condition{cond}, nil, svcLogger)
+	_, annotationErr := c.updateExternalHealthCheckAnnotation(svc, nil, svcLogger)
+	if err := errors.Join(statusErr, annotationErr); err != nil {
+		// The service could not be updated, the sync fails with a system error to be retried.
+		return err
+	}
+	return l4utils.NewUserError(errors.New("only externalTrafficPolicy: Local is supported"))
 }
 
 // clearNoForwardingRuleRef clears the status and the external health check
