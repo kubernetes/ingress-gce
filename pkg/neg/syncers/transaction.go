@@ -279,6 +279,9 @@ func (s *transactionSyncer) sync() error {
 	err := s.syncInternal()
 	if err != nil {
 		s.syncLock.Lock()
+		// Skip re-initializing on single quota errors (e.g. ListNetworkEndpoints).
+		// utilerrors.Aggregate is not unwrapped by errors.As, so combined errors
+		// (such as ensureErr + syncErr) still set needInit.
 		if !utils.IsQuotaExceededError(err) && !negtypes.IsStrategyQuotaError(err) {
 			s.needInit = true
 		}
