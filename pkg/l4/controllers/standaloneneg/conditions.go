@@ -35,6 +35,7 @@ const (
 	reasonNoForwardingRuleRef   = lbConditionReason("NoForwardingRuleRef")
 	reasonUnsupportedLBType     = lbConditionReason("UnsupportedLBType")
 	reasonInvalidForwardingRule = lbConditionReason("InvalidForwardingRule")
+	reasonIPFamilyMismatch      = lbConditionReason("IPFamilyMismatch")
 	reasonBackendNotAttached    = lbConditionReason("BackendNotAttached")
 	reasonProviderError         = lbConditionReason("ProviderError")
 )
@@ -54,6 +55,9 @@ func classifyError(err error) lbConditionReason {
 	}
 	if l4utils.IsUnsupportedLoadBalancingSchemeError(err) {
 		return reasonUnsupportedLBType
+	}
+	if l4utils.IsIPFamilyMismatchError(err) {
+		return reasonIPFamilyMismatch
 	}
 	if l4utils.IsUnsupportedProtocolError(err) {
 		return reasonInvalidForwardingRule
@@ -92,6 +96,8 @@ func messageForReason(reason lbConditionReason) string {
 		return "The referenced forwarding rule has an unsupported load balancing scheme"
 	case reasonInvalidForwardingRule:
 		return "The custom forwarding rule reference is invalid"
+	case reasonIPFamilyMismatch:
+		return "The referenced forwarding rule IP family does not match the service IP families"
 	case reasonBackendNotAttached:
 		return "The service NEGs are not attached to the load balancer backend service"
 	case reasonProviderError:

@@ -25,6 +25,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/k8s-cloud-provider/pkg/cloud"
 	"github.com/GoogleCloudPlatform/k8s-cloud-provider/pkg/cloud/meta"
+	v1 "k8s.io/api/core/v1"
 	"k8s.io/ingress-gce/pkg/composite"
 	l4utils "k8s.io/ingress-gce/pkg/l4/utils"
 	"k8s.io/klog/v2"
@@ -55,8 +56,9 @@ func isFRProtocolSupported(protocol string) bool {
 	return slices.Contains(supportedFRProtocols, protocol)
 }
 
-// validateForwardingRule checks that the forwarding rule is supported.
-func validateForwardingRule(fr *composite.ForwardingRule, frName string) error {
+// validateForwardingRule checks that the forwarding rule is supported and
+// compatible with the service, returning its canonical VIP addresses.
+func validateForwardingRule(svc *v1.Service, fr *composite.ForwardingRule, frName string) ([]string, error) {
 	var errs []error
 	if !isSchemeSupported(fr.LoadBalancingScheme) {
 		errs = append(errs, l4utils.NewUnsupportedLoadBalancingSchemeError(frName, fr.LoadBalancingScheme, supportedLBSchemes))
@@ -67,7 +69,13 @@ func validateForwardingRule(fr *composite.ForwardingRule, frName string) error {
 	if len(fr.IPAddresses) > 2 {
 		errs = append(errs, fmt.Errorf("forwarding rule %s has more than 2 IP addresses", frName))
 	}
-	return errors.Join(errs...)
+	vips, frFamily, ipErr := parseForwardingRuleVIPs(fr, frName)
+	if ipErr != nil {
+		errs = append(errs, ipErr)
+	} else if frFamily != "" && !isIPFamilyEnabled(svc, frFamily) {
+		errs = append(errs, l4utils.NewIPFamilyMismatchError(frName, frFamily))
+	}
+	return vips, errors.Join(errs...)
 }
 
 // backendServiceKey returns the key of the backend service referenced by the
@@ -148,25 +156,86 @@ func frAddresses(fr *composite.ForwardingRule) []string {
 	return nil
 }
 
-// forwardingRuleVIPs returns the IPs of the forwarding rule, as written in
-// the service status.
-func forwardingRuleVIPs(fr *composite.ForwardingRule) []string {
+// parseForwardingRuleIPVersion parses the GCE IpVersion field of a forwarding
+// rule into a Kubernetes IPFamily. An empty IpVersion returns "", nil.
+func parseForwardingRuleIPVersion(ipVersion, frName string) (v1.IPFamily, error) {
+	switch ipVersion {
+	case "":
+		return "", nil
+	case "IPV4":
+		return v1.IPv4Protocol, nil
+	case "IPV6":
+		return v1.IPv6Protocol, nil
+	default:
+		return "", fmt.Errorf("forwarding rule %s has unsupported IP version %q", frName, ipVersion)
+	}
+}
+
+// parseFRAddress parses a forwarding rule IP address or CIDR (e.g. IPv6 /96 range)
+// and returns the base IP address.
+func parseFRAddress(address string) (netip.Addr, error) {
+	if strings.Contains(address, "/") {
+		prefix, err := netip.ParsePrefix(address)
+		if err != nil {
+			return netip.Addr{}, err
+		}
+		return prefix.Addr(), nil
+	}
+	return netip.ParseAddr(address)
+}
+
+// parseForwardingRuleVIPs extracts the canonical VIPs and common IP family of
+// the forwarding rule. It rejects unparsable addresses, mixed IPv4/IPv6
+// addresses, unsupported IpVersion values, and conflicts between fr.IpVersion
+// and the parsed addresses. If the forwarding rule has no addresses, it falls
+// back to fr.IpVersion when set.
+func parseForwardingRuleVIPs(fr *composite.ForwardingRule, frName string) ([]string, v1.IPFamily, error) {
+	declaredFamily, err := parseForwardingRuleIPVersion(fr.IpVersion, frName)
+	if err != nil {
+		return nil, "", err
+	}
+
 	var vips []string
+	var family v1.IPFamily
 	for _, address := range frAddresses(fr) {
 		if address == "" {
 			continue
 		}
-		// GCP IPv6 forwarding rules provide the IP in CIDR form (e.g. /96 range), the base IP
-		// is extracted and made canonical to avoid warnings from k8s apiserver.
-		vip := strings.Split(address, "/")[0]
-		if ipAddr, err := netip.ParseAddr(vip); err == nil {
-			vip = ipAddr.String()
+		addr, err := parseFRAddress(address)
+		if err != nil {
+			return nil, "", fmt.Errorf("forwarding rule %s has invalid IP address %q: %w", frName, address, err)
 		}
-		if vip != "" {
-			vips = append(vips, vip)
+		addrFamily := v1.IPv4Protocol
+		if addr.Is6() {
+			addrFamily = v1.IPv6Protocol
 		}
+		if family == "" {
+			family = addrFamily
+		} else if family != addrFamily {
+			return nil, "", fmt.Errorf("forwarding rule %s has mixed IPv4 and IPv6 addresses", frName)
+		}
+		if declaredFamily != "" && declaredFamily != addrFamily {
+			return nil, "", fmt.Errorf("forwarding rule %s has IP version %s but IP address %q is %s", frName, fr.IpVersion, address, addrFamily)
+		}
+		vips = append(vips, addr.String())
 	}
-	return vips
+
+	if family == "" {
+		family = declaredFamily
+	}
+	return vips, family, nil
+}
+
+// isIPFamilyEnabled reports whether the given IP family is enabled on the service.
+func isIPFamilyEnabled(svc *v1.Service, family v1.IPFamily) bool {
+	switch family {
+	case v1.IPv4Protocol:
+		return l4utils.NeedsIPv4(svc)
+	case v1.IPv6Protocol:
+		return l4utils.NeedsIPv6(svc)
+	default:
+		return false
+	}
 }
 
 // healthCheckKey returns the key of the health check of the backend service.

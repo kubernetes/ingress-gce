@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"google.golang.org/api/googleapi"
+	v1 "k8s.io/api/core/v1"
 	l4utils "k8s.io/ingress-gce/pkg/l4/utils"
 )
 
@@ -86,6 +87,21 @@ func TestClassifyError(t *testing.T) {
 			desc:     "backend not attached wrapped in UserError and fmt.Errorf",
 			err:      fmt.Errorf("wrapped: %w", l4utils.NewUserError(l4utils.NewBackendNotAttachedError("bs1"))),
 			expected: reasonBackendNotAttached,
+		},
+		{
+			desc:     "IP family mismatch",
+			err:      l4utils.NewIPFamilyMismatchError("fr-ipv6", v1.IPv6Protocol),
+			expected: reasonIPFamilyMismatch,
+		},
+		{
+			desc:     "IP family mismatch wrapped in UserError",
+			err:      l4utils.NewUserError(l4utils.NewIPFamilyMismatchError("fr-ipv6", v1.IPv6Protocol)),
+			expected: reasonIPFamilyMismatch,
+		},
+		{
+			desc:     "IP family mismatch wrapped in UserError and fmt.Errorf",
+			err:      fmt.Errorf("wrapped: %w", l4utils.NewUserError(l4utils.NewIPFamilyMismatchError("fr-ipv6", v1.IPv6Protocol))),
+			expected: reasonIPFamilyMismatch,
 		},
 		{
 			desc:     "generic error",

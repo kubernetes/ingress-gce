@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"google.golang.org/api/googleapi"
+	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -522,6 +523,69 @@ func TestBackendNotAttachedError(t *testing.T) {
 		t.Run(tc.desc, func(t *testing.T) {
 			if got := IsBackendNotAttachedError(tc.err); got != tc.want {
 				t.Errorf("IsBackendNotAttachedError() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestIPFamilyMismatchError(t *testing.T) {
+	customErr := NewIPFamilyMismatchError("fr-ipv6", corev1.IPv6Protocol)
+	wantMsg := "forwarding rule fr-ipv6 has IP family IPv6, which is not enabled on the service"
+	if customErr.Error() != wantMsg {
+		t.Errorf("IPFamilyMismatchError.Error() = %q, want %q", customErr.Error(), wantMsg)
+	}
+
+	testCases := []struct {
+		desc string
+		err  error
+		want bool
+	}{
+		{
+			desc: "nil error",
+			err:  nil,
+			want: false,
+		},
+		{
+			desc: "direct error",
+			err:  customErr,
+			want: true,
+		},
+		{
+			desc: "wrapped in fmt.Errorf",
+			err:  fmt.Errorf("wrapped: %w", customErr),
+			want: true,
+		},
+		{
+			desc: "wrapped in UserError",
+			err:  NewUserError(customErr),
+			want: true,
+		},
+		{
+			desc: "wrapped in UserError and then fmt.Errorf",
+			err:  fmt.Errorf("wrapped: %w", NewUserError(customErr)),
+			want: true,
+		},
+		{
+			desc: "joined with other errors",
+			err:  errors.Join(errors.New("generic error"), customErr),
+			want: true,
+		},
+		{
+			desc: "joined and wrapped in UserError",
+			err:  NewUserError(errors.Join(errors.New("generic error"), customErr)),
+			want: true,
+		},
+		{
+			desc: "other error",
+			err:  errors.New("other error"),
+			want: false,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			if got := IsIPFamilyMismatchError(tc.err); got != tc.want {
+				t.Errorf("IsIPFamilyMismatchError() = %v, want %v", got, tc.want)
 			}
 		})
 	}

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"google.golang.org/api/googleapi"
+	v1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	gceutils "k8s.io/ingress-gce/pkg/utils"
 )
@@ -284,4 +285,30 @@ func NewBackendNotAttachedError(bsName string) *BackendNotAttachedError {
 func IsBackendNotAttachedError(err error) bool {
 	var backendNotAttachedErr *BackendNotAttachedError
 	return errors.As(err, &backendNotAttachedErr)
+}
+
+// IPFamilyMismatchError is an error returned when a forwarding rule's IP family
+// is not enabled on the service.
+type IPFamilyMismatchError struct {
+	frName     string
+	frIPFamily v1.IPFamily
+}
+
+func (e *IPFamilyMismatchError) Error() string {
+	return fmt.Sprintf("forwarding rule %s has IP family %s, which is not enabled on the service",
+		e.frName, e.frIPFamily)
+}
+
+// NewIPFamilyMismatchError creates a new IPFamilyMismatchError.
+func NewIPFamilyMismatchError(frName string, frIPFamily v1.IPFamily) *IPFamilyMismatchError {
+	return &IPFamilyMismatchError{
+		frName:     frName,
+		frIPFamily: frIPFamily,
+	}
+}
+
+// IsIPFamilyMismatchError checks if wrapped error is an IPFamilyMismatchError.
+func IsIPFamilyMismatchError(err error) bool {
+	var ipFamilyMismatchErr *IPFamilyMismatchError
+	return errors.As(err, &ipFamilyMismatchErr)
 }
