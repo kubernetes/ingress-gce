@@ -46,7 +46,7 @@ import (
 const (
 	// Sleep interval to retry cloud client creation.
 	cloudClientRetryInterval = 10 * time.Second
-	// Env variable populated from metadata.annotations['components.gke.io/component-version'].
+	// Optional environment variable specifying the component version for the User-Agent header.
 	ingressVersionEnv = "INGRESS_VERSION"
 )
 
