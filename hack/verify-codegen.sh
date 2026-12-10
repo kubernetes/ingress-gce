@@ -20,18 +20,23 @@ set -o pipefail
 
 SCRIPT_ROOT=$(dirname "${BASH_SOURCE}")/..
 _tmp="$(mktemp -d -t "ingress-gce.XXXXXX")"
+_gopath="$(mktemp -d -t "ingress-gce-gopath.XXXXXX")"
 
 cleanup() {
- git worktree remove -f "${_tmp}"
+ git worktree remove -f "${_tmp}" || true
+ rm -rf "${_tmp}" "${_gopath}"
 }
 
-trap "cleanup" EXIT SIGINT
+trap cleanup EXIT
+trap 'exit 130' SIGINT
 
 git worktree add -f -q "${_tmp}" HEAD
+mkdir -p "${_gopath}/src/k8s.io"
+ln -s "${_tmp}" "${_gopath}/src/k8s.io/ingress-gce"
 cd "${_tmp}"
 
-# Update generated code
-hack/update-codegen.sh
+# Update generated code inside the temporary worktree rather than any host GOPATH checkout.
+GOMODCACHE="$(go env GOMODCACHE)" GOPATH="${_gopath}" hack/update-codegen.sh
 
 # Test for diffs
 diffs=$(git status --porcelain | wc -l)
