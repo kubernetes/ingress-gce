@@ -107,6 +107,7 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					Type:                  v1.ServiceTypeLoadBalancer,
 					LoadBalancerClass:     &lbClass,
 					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
+					Ports:                 []v1.ServicePort{tcpPort(80)},
 				},
 			},
 			forwardingRules: map[string]*composite.ForwardingRule{
@@ -144,6 +145,7 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					Type:                  v1.ServiceTypeLoadBalancer,
 					LoadBalancerClass:     &lbClass,
 					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
+					Ports:                 []v1.ServicePort{tcpPort(80)},
 					IPFamilies:            []v1.IPFamily{v1.IPv6Protocol},
 				},
 			},
@@ -181,6 +183,7 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					Type:                  v1.ServiceTypeLoadBalancer,
 					LoadBalancerClass:     &lbClass,
 					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
+					Ports:                 []v1.ServicePort{tcpPort(80)},
 					IPFamilies:            []v1.IPFamily{v1.IPv6Protocol},
 				},
 			},
@@ -218,6 +221,7 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					Type:                  v1.ServiceTypeLoadBalancer,
 					LoadBalancerClass:     &lbClass,
 					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
+					Ports:                 []v1.ServicePort{tcpPort(80)},
 					IPFamilies:            []v1.IPFamily{v1.IPv4Protocol, v1.IPv6Protocol},
 				},
 			},
@@ -264,6 +268,7 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					Type:                  v1.ServiceTypeLoadBalancer,
 					LoadBalancerClass:     &lbClass,
 					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
+					Ports:                 []v1.ServicePort{tcpPort(80)},
 				},
 			},
 			forwardingRules: map[string]*composite.ForwardingRule{
@@ -302,6 +307,7 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					Type:                  v1.ServiceTypeLoadBalancer,
 					LoadBalancerClass:     &lbClass,
 					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
+					Ports:                 []v1.ServicePort{tcpPort(80)},
 				},
 			},
 			forwardingRules: map[string]*composite.ForwardingRule{},
@@ -329,6 +335,7 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					Type:                  v1.ServiceTypeLoadBalancer,
 					LoadBalancerClass:     &lbClass,
 					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
+					Ports:                 []v1.ServicePort{tcpPort(80)},
 				},
 			},
 			forwardingRules: map[string]*composite.ForwardingRule{
@@ -374,6 +381,7 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					Type:                  v1.ServiceTypeLoadBalancer,
 					LoadBalancerClass:     &lbClass,
 					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
+					Ports:                 []v1.ServicePort{tcpPort(80)},
 				},
 			},
 			forwardingRules: map[string]*composite.ForwardingRule{
@@ -410,6 +418,7 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					Type:                  v1.ServiceTypeLoadBalancer,
 					LoadBalancerClass:     &lbClass,
 					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
+					Ports:                 []v1.ServicePort{tcpPort(80)},
 				},
 			},
 			forwardingRules: map[string]*composite.ForwardingRule{
@@ -455,6 +464,7 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					Type:                  v1.ServiceTypeLoadBalancer,
 					LoadBalancerClass:     &lbClass,
 					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
+					Ports:                 []v1.ServicePort{tcpPort(80)},
 				},
 			},
 			forwardingRules: map[string]*composite.ForwardingRule{
@@ -500,6 +510,7 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					Type:                  v1.ServiceTypeLoadBalancer,
 					LoadBalancerClass:     &lbClass,
 					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
+					Ports:                 []v1.ServicePort{tcpPort(80)},
 				},
 			},
 			forwardingRules: map[string]*composite.ForwardingRule{
@@ -535,6 +546,7 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					Type:                  v1.ServiceTypeLoadBalancer,
 					LoadBalancerClass:     &lbClass,
 					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
+					Ports:                 []v1.ServicePort{tcpPort(80)},
 				},
 			},
 			forwardingRules: map[string]*composite.ForwardingRule{
@@ -573,6 +585,7 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					Type:                  v1.ServiceTypeLoadBalancer,
 					LoadBalancerClass:     &lbClass,
 					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
+					Ports:                 []v1.ServicePort{tcpPort(80)},
 				},
 			},
 			forwardingRules: map[string]*composite.ForwardingRule{
@@ -611,6 +624,7 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					Type:                  v1.ServiceTypeLoadBalancer,
 					LoadBalancerClass:     &lbClass,
 					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
+					Ports:                 []v1.ServicePort{tcpPort(80)},
 				},
 			},
 			forwardingRules: map[string]*composite.ForwardingRule{
@@ -643,6 +657,7 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					Type:                  v1.ServiceTypeLoadBalancer,
 					LoadBalancerClass:     &lbClass,
 					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
+					Ports:                 []v1.ServicePort{tcpPort(80)},
 				},
 			},
 			expectError:        true,
@@ -668,6 +683,7 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					Type:                  v1.ServiceTypeLoadBalancer,
 					LoadBalancerClass:     &lbClass,
 					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
+					Ports:                 []v1.ServicePort{tcpPort(80)},
 				},
 			},
 			expectError:        true,
@@ -694,6 +710,7 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					Type:                  v1.ServiceTypeLoadBalancer,
 					LoadBalancerClass:     &lbClass,
 					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
+					Ports:                 []v1.ServicePort{tcpPort(80)},
 				},
 			},
 			expectError:        true,
@@ -720,6 +737,7 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					Type:                  v1.ServiceTypeLoadBalancer,
 					LoadBalancerClass:     &lbClass,
 					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
+					Ports:                 []v1.ServicePort{tcpPort(80)},
 				},
 			},
 			expectError:        true,
@@ -790,6 +808,7 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					Type:                  v1.ServiceTypeLoadBalancer,
 					LoadBalancerClass:     &lbClass,
 					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
+					Ports:                 []v1.ServicePort{tcpPort(80)},
 				},
 				Status: v1.ServiceStatus{
 					LoadBalancer: v1.LoadBalancerStatus{
@@ -831,6 +850,7 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					Type:                  v1.ServiceTypeLoadBalancer,
 					LoadBalancerClass:     &lbClass,
 					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
+					Ports:                 []v1.ServicePort{tcpPort(80)},
 				},
 				Status: v1.ServiceStatus{
 					LoadBalancer: v1.LoadBalancerStatus{
@@ -882,6 +902,7 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					Type:                  v1.ServiceTypeLoadBalancer,
 					LoadBalancerClass:     &lbClass,
 					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
+					Ports:                 []v1.ServicePort{tcpPort(80)},
 				},
 				Status: v1.ServiceStatus{
 					LoadBalancer: v1.LoadBalancerStatus{
@@ -922,6 +943,7 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					Type:                  v1.ServiceTypeLoadBalancer,
 					LoadBalancerClass:     &lbClass,
 					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
+					Ports:                 []v1.ServicePort{tcpPort(80)},
 				},
 				Status: v1.ServiceStatus{
 					LoadBalancer: v1.LoadBalancerStatus{
@@ -962,6 +984,7 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					Type:                  v1.ServiceTypeLoadBalancer,
 					LoadBalancerClass:     &lbClass,
 					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
+					Ports:                 []v1.ServicePort{tcpPort(80)},
 				},
 			},
 			forwardingRules: map[string]*composite.ForwardingRule{
@@ -1099,6 +1122,7 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					Type:                  v1.ServiceTypeLoadBalancer,
 					LoadBalancerClass:     &lbClass,
 					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
+					Ports:                 []v1.ServicePort{tcpPort(80)},
 				},
 			},
 			forwardingRules: map[string]*composite.ForwardingRule{
@@ -1136,6 +1160,7 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					Type:                  v1.ServiceTypeLoadBalancer,
 					LoadBalancerClass:     &lbClass,
 					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
+					Ports:                 []v1.ServicePort{tcpPort(80)},
 				},
 			},
 			forwardingRules: map[string]*composite.ForwardingRule{
@@ -1174,6 +1199,7 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					Type:                  v1.ServiceTypeLoadBalancer,
 					LoadBalancerClass:     &lbClass,
 					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
+					Ports:                 []v1.ServicePort{tcpPort(80)},
 				},
 			},
 			forwardingRules: map[string]*composite.ForwardingRule{
@@ -1221,6 +1247,7 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					Type:                  v1.ServiceTypeLoadBalancer,
 					LoadBalancerClass:     &lbClass,
 					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
+					Ports:                 []v1.ServicePort{tcpPort(80)},
 				},
 			},
 			forwardingRules: map[string]*composite.ForwardingRule{
@@ -1285,6 +1312,7 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					Type:                  v1.ServiceTypeLoadBalancer,
 					LoadBalancerClass:     &lbClass,
 					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
+					Ports:                 []v1.ServicePort{tcpPort(80)},
 				},
 			},
 			forwardingRules: map[string]*composite.ForwardingRule{
@@ -1346,6 +1374,7 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					Type:                  v1.ServiceTypeLoadBalancer,
 					LoadBalancerClass:     &lbClass,
 					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
+					Ports:                 []v1.ServicePort{tcpPort(80)},
 				},
 			},
 			forwardingRules: map[string]*composite.ForwardingRule{
@@ -1407,6 +1436,7 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					Type:                  v1.ServiceTypeLoadBalancer,
 					LoadBalancerClass:     &lbClass,
 					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
+					Ports:                 []v1.ServicePort{tcpPort(80)},
 				},
 			},
 			forwardingRules: map[string]*composite.ForwardingRule{
@@ -1478,6 +1508,7 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					Type:                  v1.ServiceTypeLoadBalancer,
 					LoadBalancerClass:     &lbClass,
 					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
+					Ports:                 []v1.ServicePort{tcpPort(80)},
 				},
 			},
 			forwardingRules: map[string]*composite.ForwardingRule{
@@ -1656,7 +1687,7 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 		{
 			desc:               "External health checks port collision with a service TCP port",
 			svc:                standaloneSvc(frName, withExternalHCAnnotation("10.0.0.100:12345"), withServicePorts(tcpPort(12345))),
-			forwardingRules:    frsByName(regionalFR(frName, frIP, "bs")),
+			forwardingRules:    frsByName(regionalFR(frName, frIP, "bs", withFRPorts("12345"))),
 			backendServices:    bssByName(regionalBS("bs", "hc")),
 			healthChecks:       hcsByName(httpHC("hc", 12345)),
 			svcNegs:            standaloneSvcNegs(l4Namer.L4Backend("default", "svc")),
@@ -1668,7 +1699,7 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 		{
 			desc:                "External health checks port collision skips only the colliding health check ports",
 			svc:                 standaloneSvc("fr1,fr2", withServicePorts(tcpPort(12345))),
-			forwardingRules:     frsByName(regionalFR("fr1", "10.0.0.100", "bs1"), regionalFR("fr2", "10.0.0.101", "bs2")),
+			forwardingRules:     frsByName(regionalFR("fr1", "10.0.0.100", "bs1", withFRPorts("12345")), regionalFR("fr2", "10.0.0.101", "bs2", withFRPorts("12345"))),
 			backendServices:     bssByName(regionalBS("bs1", "hc"), regionalBS("bs2", "hc2")),
 			healthChecks:        hcsByName(httpHC("hc", 12345), httpHC("hc2", 12346)),
 			svcNegs:             standaloneSvcNegs(l4Namer.L4Backend("default", "svc")),
@@ -1680,7 +1711,7 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 		{
 			desc:                "Service UDP port does not collide with the HTTP health check port",
 			svc:                 standaloneSvc(frName, withServicePorts(udpPort(12345))),
-			forwardingRules:     frsByName(regionalFR(frName, frIP, "bs", withFRProtocol("UDP"))),
+			forwardingRules:     frsByName(regionalFR(frName, frIP, "bs", withFRProtocol("UDP"), withFRPorts("12345"))),
 			backendServices:     bssByName(regionalBS("bs", "hc")),
 			healthChecks:        hcsByName(httpHC("hc", 12345)),
 			svcNegs:             standaloneSvcNegs(l4Namer.L4Backend("default", "svc")),
@@ -2229,6 +2260,103 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 				Message: "The custom forwarding rule reference is invalid",
 			},
 		},
+		{
+			desc:               "Forwarding rule with only invalid port is rejected and clears status",
+			svc:                standaloneSvc(frName, withServicePorts(tcpPort(80)), withExternalHCAnnotation("10.0.0.100:12345")),
+			forwardingRules:    frsByName(regionalFR(frName, frIP, "bs", withFRPorts("12345"))),
+			backendServices:    bssByName(regionalBS("bs", "hc")),
+			healthChecks:       hcsByName(httpHC("hc", 12345)),
+			svcNegs:            standaloneSvcNegs(l4Namer.L4Backend("default", "svc")),
+			expectError:        true,
+			expectEventReasons: []string{"ForwardingRuleUnusable"},
+			expectEventMessages: map[string]string{
+				"ForwardingRuleUnusable": "forwarding rule custom-fr (TCP ports 12345) does not match any port of the service",
+			},
+			expectCondition: &metav1.Condition{
+				Type:    "ExternalIPProgrammed",
+				Status:  metav1.ConditionFalse,
+				Reason:  "InvalidForwardingRule",
+				Message: "The custom forwarding rule reference is invalid",
+			},
+			absentAnnotations: []string{annotations.ExternalHealthCheckKey},
+		},
+		{
+			desc:               "Forwarding rule with protocol mismatch on same port is rejected",
+			svc:                standaloneSvc(frName, withServicePorts(tcpPort(80))),
+			forwardingRules:    frsByName(regionalFR(frName, frIP, "bs", withFRProtocol("UDP"), withFRPorts("80"))),
+			backendServices:    bssByName(regionalBS("bs", "hc")),
+			healthChecks:       hcsByName(httpHC("hc", 12345)),
+			svcNegs:            standaloneSvcNegs(l4Namer.L4Backend("default", "svc")),
+			expectError:        true,
+			expectEventReasons: []string{"ForwardingRuleUnusable"},
+			expectEventMessages: map[string]string{
+				"ForwardingRuleUnusable": "forwarding rule custom-fr (UDP ports 80) does not match any port of the service",
+			},
+			expectCondition: &metav1.Condition{
+				Type:    "ExternalIPProgrammed",
+				Status:  metav1.ConditionFalse,
+				Reason:  "InvalidForwardingRule",
+				Message: "The custom forwarding rule reference is invalid",
+			},
+		},
+		{
+			desc:               "UDP AllPorts forwarding rule rejected on TCP-only service",
+			svc:                standaloneSvc(frName, withServicePorts(tcpPort(80))),
+			forwardingRules:    frsByName(regionalFR(frName, frIP, "bs", withFRProtocol("UDP"), withAllPorts())),
+			backendServices:    bssByName(regionalBS("bs", "hc")),
+			healthChecks:       hcsByName(httpHC("hc", 12345)),
+			svcNegs:            standaloneSvcNegs(l4Namer.L4Backend("default", "svc")),
+			expectError:        true,
+			expectEventReasons: []string{"ForwardingRuleUnusable"},
+			expectEventMessages: map[string]string{
+				"ForwardingRuleUnusable": "forwarding rule custom-fr (UDP) does not match any port of the service",
+			},
+			expectCondition: &metav1.Condition{
+				Type:    "ExternalIPProgrammed",
+				Status:  metav1.ConditionFalse,
+				Reason:  "InvalidForwardingRule",
+				Message: "The custom forwarding rule reference is invalid",
+			},
+		},
+		{
+			desc: "Forwarding rule with partially matching PortRange programs VIP and warns",
+			svc:  standaloneSvc(frName, withServicePorts(tcpPort(8081))),
+			forwardingRules: frsByName(regionalFR(frName, frIP, "bs", func(fr *composite.ForwardingRule) {
+				fr.Ports = nil
+				fr.PortRange = "8080-8082"
+			})),
+			backendServices:    bssByName(regionalBS("bs", "hc")),
+			healthChecks:       hcsByName(httpHC("hc", 12345)),
+			svcNegs:            standaloneSvcNegs(l4Namer.L4Backend("default", "svc")),
+			expectIPs:          []string{frIP},
+			expectEventReasons: []string{"UnmatchedForwardingRulePorts", "SyncLoadBalancerSuccessful"},
+			expectEventMessages: map[string]string{
+				"UnmatchedForwardingRulePorts": "Forwarding rule custom-fr (TCP) forwards ports not exposed by the service: 8080-8082",
+			},
+			expectCondition:     ipProgrammedCondition(frIP),
+			expectedAnnotations: map[string]string{annotations.ExternalHealthCheckKey: "10.0.0.100:12345"},
+		},
+		{
+			desc: "Shared VIP keeps valid FR while rejecting invalid-port FR and warning on partial-port FR",
+			svc:  standaloneSvc("fr1,fr2,fr3", withServicePorts(tcpPort(80), tcpPort(8081))),
+			forwardingRules: frsByName(
+				regionalFR("fr1", "10.0.0.100", "bs", withFRPorts("80")),
+				regionalFR("fr2", "10.0.0.100", "bs", withFRPorts("12345")),
+				regionalFR("fr3", "10.0.0.200", "bs", withFRPorts("8081", "8082")),
+			),
+			backendServices:    bssByName(regionalBS("bs", "hc")),
+			healthChecks:       hcsByName(httpHC("hc", 12345)),
+			svcNegs:            standaloneSvcNegs(l4Namer.L4Backend("default", "svc")),
+			expectIPs:          []string{"10.0.0.100", "10.0.0.200"},
+			expectError:        true,
+			expectEventReasons: []string{"ForwardingRuleUnusable", "UnmatchedForwardingRulePorts", "UpdateExternalHealthCheckSuccessful"},
+			expectEventMessages: map[string]string{
+				"ForwardingRuleUnusable":       "forwarding rule fr2 (TCP ports 12345) does not match any port of the service",
+				"UnmatchedForwardingRulePorts": "Forwarding rule fr3 (TCP) forwards ports not exposed by the service: 8082",
+			},
+			expectCondition:     ipProgrammedCondition("10.0.0.100", "10.0.0.200"),
+			expectedAnnotations: map[string]string{annotations.ExternalHealthCheckKey: "10.0.0.100:12345,10.0.0.200:12345"},
+		},
 	}
 
 	for _, tc := range testCases {
@@ -2559,6 +2687,7 @@ func TestStandaloneNEGLBControllerMetrics_Success(t *testing.T) {
 			Type:                  v1.ServiceTypeLoadBalancer,
 			LoadBalancerClass:     &lbClass,
 			ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
+			Ports:                 []v1.ServicePort{tcpPort(80)},
 		},
 	}
 
@@ -2646,6 +2775,7 @@ func TestStandaloneNEGLBControllerMetrics_UserError(t *testing.T) {
 			Type:                  v1.ServiceTypeLoadBalancer,
 			LoadBalancerClass:     &lbClass,
 			ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
+			Ports:                 []v1.ServicePort{tcpPort(80)},
 		},
 	}
 
@@ -2701,6 +2831,7 @@ func TestStandaloneNEGLBControllerMetrics_SystemError(t *testing.T) {
 			Type:                  v1.ServiceTypeLoadBalancer,
 			LoadBalancerClass:     &lbClass,
 			ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
+			Ports:                 []v1.ServicePort{tcpPort(80)},
 		},
 	}
 
@@ -2768,6 +2899,7 @@ func TestStandaloneNEGLBControllerMetrics_Deletion(t *testing.T) {
 			Type:                  v1.ServiceTypeLoadBalancer,
 			LoadBalancerClass:     &lbClass,
 			ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
+			Ports:                 []v1.ServicePort{tcpPort(80)},
 		},
 	}
 
