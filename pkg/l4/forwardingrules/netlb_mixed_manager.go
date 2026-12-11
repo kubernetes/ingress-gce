@@ -82,13 +82,20 @@ func (m *MixedManagerNetLB) EnsureIPv4(backendServiceLink string) (EnsureNetLBRe
 	if err != nil {
 		return res, err
 	}
+	existingRules := []*composite.ForwardingRule{existing.Legacy, existing.TCP, existing.UDP, existing.L3}
+
+	ipToUse, ipv4AddressName, err := address.ExternalIPv4ToUse(m.Cloud, m.Recorder, m.Service, existingRules)
+	if err != nil {
+		return res, err
+	}
 
 	addressHandle, err := address.HoldExternalIPv4(address.HoldConfig{
 		Cloud:                 m.Cloud,
-		Recorder:              m.Recorder,
 		Logger:                m.Logger,
 		Service:               m.Service,
-		ExistingRules:         []*composite.ForwardingRule{existing.Legacy, existing.TCP, existing.UDP, existing.L3},
+		IP:                    ipToUse,
+		AddressName:           ipv4AddressName,
+		ExistingRules:         existingRules,
 		ForwardingRuleDeleter: m.Provider,
 	})
 	if err != nil {
