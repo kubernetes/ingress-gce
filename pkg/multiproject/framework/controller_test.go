@@ -58,7 +58,7 @@ func (f *fakePCManager) StartControllersForProviderConfig(pc *providerconfigv1.P
 		return f.startErr
 	}
 	// Add finalizer before recording start
-	err := finalizer.EnsureProviderConfigFinalizer(pc, f.finalizerName, f.pcClient, f.logger)
+	_, _, err := finalizer.EnsureProviderConfigFinalizer(pc, f.finalizerName, f.pcClient, f.logger)
 	if err != nil {
 		return err
 	}

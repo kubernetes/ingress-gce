@@ -7,8 +7,6 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/gke-enterprise-mt/pkg/mtmetrics"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	providerconfig "k8s.io/ingress-gce/pkg/apis/providerconfig/v1"
 	"k8s.io/ingress-gce/pkg/multiproject/common/finalizer"
 	providerconfigclient "k8s.io/ingress-gce/pkg/providerconfig/client/clientset/versioned"
@@ -64,12 +62,7 @@ func providerConfigKey(pc *providerconfig.ProviderConfig) string {
 // rollbackFinalizerOnStartFailure removes the finalizer after a start failure
 // so that ProviderConfig deletion is not blocked.
 func (m *manager) rollbackFinalizerOnStartFailure(pc *providerconfig.ProviderConfig, logger klog.Logger, cause error) {
-	pcLatest, err := m.providerConfigClient.CloudV1().ProviderConfigs().Get(context.Background(), pc.Name, metav1.GetOptions{})
-	if err != nil {
-		logger.Error(err, "failed to get latest ProviderConfig for finalizer rollback", "originalError", cause)
-		return
-	}
-	if err := finalizer.DeleteProviderConfigFinalizer(pcLatest, m.finalizerName, m.providerConfigClient, logger); err != nil {
+	if err := finalizer.DeleteProviderConfigFinalizer(pc, m.finalizerName, m.providerConfigClient, logger); err != nil {
 		logger.Error(err, "failed to clean up finalizer after start failure", "originalError", cause)
 	}
 }
@@ -97,29 +90,45 @@ func (m *manager) StartControllersForProviderConfig(pc *providerconfig.ProviderC
 
 	cs, existed := m.controllers.GetOrCreate(pcKey)
 	if existed && cs.stopCh != nil {
+		updatedPC, added, err := finalizer.EnsureProviderConfigFinalizer(pc, m.finalizerName, m.providerConfigClient, logger)
+		if err != nil {
+			return fmt.Errorf("failed to ensure finalizer %s for provider config %s: %w", m.finalizerName, pcKey, err)
+		}
+		if !updatedPC.DeletionTimestamp.IsZero() {
+			logger.Info("ProviderConfig started terminating; skipping finalizer restore")
+			return nil
+		}
+		if added {
+			logger.Info("Re-added missing finalizer for running provider config", "finalizerKey", m.finalizerName)
+		}
 		logger.Info("Controllers for provider config already exist, skipping start")
 		return nil
 	}
 
 	logger.Info("Starting controllers for provider config")
 
-	hadFinalizer := finalizer.HasGivenFinalizer(pc.ObjectMeta, m.finalizerName)
-
-	err := finalizer.EnsureProviderConfigFinalizer(pc, m.finalizerName, m.providerConfigClient, logger)
+	startPC, addedFinalizer, err := finalizer.EnsureProviderConfigFinalizer(pc, m.finalizerName, m.providerConfigClient, logger)
 	if err != nil {
 		if !existed {
 			m.controllers.Delete(pcKey)
 		}
 		return fmt.Errorf("failed to ensure finalizer %s for provider config %s: %w", m.finalizerName, pcKey, err)
 	}
+	if !startPC.DeletionTimestamp.IsZero() {
+		if !existed {
+			m.controllers.Delete(pcKey)
+		}
+		logger.Info("ProviderConfig started terminating; skipping start")
+		return nil
+	}
 
-	controllerStopCh, err := m.controllerStarter.StartController(pc)
+	controllerStopCh, err := m.controllerStarter.StartController(startPC)
 	if err != nil {
 		if !existed {
 			m.controllers.Delete(pcKey)
 		}
-		if !hadFinalizer {
-			m.rollbackFinalizerOnStartFailure(pc, logger, err)
+		if addedFinalizer {
+			m.rollbackFinalizerOnStartFailure(startPC, logger, err)
 		}
 		return fmt.Errorf("failed to start controller for provider config %s: %w", pcKey, err)
 	}
@@ -179,18 +188,7 @@ func (m *manager) StopControllersForProviderConfig(pc *providerconfig.ProviderCo
 		logger.Info("Controllers for provider config do not exist")
 	}
 
-	// Fetch the latest ProviderConfig to ensure we have current finalizer state.
-	latestPC, err := m.providerConfigClient.CloudV1().ProviderConfigs().Get(context.Background(), pc.Name, metav1.GetOptions{})
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			logger.Info("ProviderConfig not found while stopping controllers; skipping finalizer removal")
-			return nil
-		}
-		return fmt.Errorf("failed to get latest ProviderConfig for finalizer removal: %w", err)
-	}
-
-	err = finalizer.DeleteProviderConfigFinalizer(latestPC, m.finalizerName, m.providerConfigClient, logger)
-	if err != nil {
+	if err := finalizer.DeleteProviderConfigFinalizer(pc, m.finalizerName, m.providerConfigClient, logger); err != nil {
 		return fmt.Errorf("failed to delete finalizer %s for provider config %s: %w", m.finalizerName, pcKey, err)
 	}
 	logger.Info("Stopped controllers for provider config")
