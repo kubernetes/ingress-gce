@@ -24,8 +24,8 @@ type HoldConfig struct {
 	ForwardingRuleDeleter ForwardingRuleDeleter
 
 	// IP is the IPv4 address to hold, as returned by ExternalIPv4ToUse. If it is empty,
-	// the reservation picks the IP: the one of the controller's existing address, or a
-	// new one.
+	// HoldExternalIPv4 reuses the IP of an existing valid controller-managed GCE Address
+	// resource (e.g. orphaned by an earlier sync), or reserves a new IP.
 	IP string
 	// AddressName is the name of the static address in the
 	// networking.gke.io/load-balancer-ip-addresses annotation that IP comes from, as
