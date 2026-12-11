@@ -104,8 +104,9 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					},
 				},
 				Spec: v1.ServiceSpec{
-					Type:              v1.ServiceTypeLoadBalancer,
-					LoadBalancerClass: &lbClass,
+					Type:                  v1.ServiceTypeLoadBalancer,
+					LoadBalancerClass:     &lbClass,
+					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
 				},
 			},
 			forwardingRules: map[string]*composite.ForwardingRule{
@@ -140,9 +141,10 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					},
 				},
 				Spec: v1.ServiceSpec{
-					Type:              v1.ServiceTypeLoadBalancer,
-					LoadBalancerClass: &lbClass,
-					IPFamilies:        []v1.IPFamily{v1.IPv6Protocol},
+					Type:                  v1.ServiceTypeLoadBalancer,
+					LoadBalancerClass:     &lbClass,
+					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
+					IPFamilies:            []v1.IPFamily{v1.IPv6Protocol},
 				},
 			},
 			forwardingRules: map[string]*composite.ForwardingRule{
@@ -176,9 +178,10 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					},
 				},
 				Spec: v1.ServiceSpec{
-					Type:              v1.ServiceTypeLoadBalancer,
-					LoadBalancerClass: &lbClass,
-					IPFamilies:        []v1.IPFamily{v1.IPv6Protocol},
+					Type:                  v1.ServiceTypeLoadBalancer,
+					LoadBalancerClass:     &lbClass,
+					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
+					IPFamilies:            []v1.IPFamily{v1.IPv6Protocol},
 				},
 			},
 			forwardingRules: map[string]*composite.ForwardingRule{
@@ -212,9 +215,10 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					},
 				},
 				Spec: v1.ServiceSpec{
-					Type:              v1.ServiceTypeLoadBalancer,
-					LoadBalancerClass: &lbClass,
-					IPFamilies:        []v1.IPFamily{v1.IPv4Protocol, v1.IPv6Protocol},
+					Type:                  v1.ServiceTypeLoadBalancer,
+					LoadBalancerClass:     &lbClass,
+					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
+					IPFamilies:            []v1.IPFamily{v1.IPv4Protocol, v1.IPv6Protocol},
 				},
 			},
 			forwardingRules: map[string]*composite.ForwardingRule{
@@ -257,8 +261,9 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					},
 				},
 				Spec: v1.ServiceSpec{
-					Type:              v1.ServiceTypeLoadBalancer,
-					LoadBalancerClass: &lbClass,
+					Type:                  v1.ServiceTypeLoadBalancer,
+					LoadBalancerClass:     &lbClass,
+					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
 				},
 			},
 			forwardingRules: map[string]*composite.ForwardingRule{
@@ -294,8 +299,9 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					},
 				},
 				Spec: v1.ServiceSpec{
-					Type:              v1.ServiceTypeLoadBalancer,
-					LoadBalancerClass: &lbClass,
+					Type:                  v1.ServiceTypeLoadBalancer,
+					LoadBalancerClass:     &lbClass,
+					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
 				},
 			},
 			forwardingRules: map[string]*composite.ForwardingRule{},
@@ -320,8 +326,9 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					},
 				},
 				Spec: v1.ServiceSpec{
-					Type:              v1.ServiceTypeLoadBalancer,
-					LoadBalancerClass: &lbClass,
+					Type:                  v1.ServiceTypeLoadBalancer,
+					LoadBalancerClass:     &lbClass,
+					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
 				},
 			},
 			forwardingRules: map[string]*composite.ForwardingRule{
@@ -364,8 +371,9 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					},
 				},
 				Spec: v1.ServiceSpec{
-					Type:              v1.ServiceTypeLoadBalancer,
-					LoadBalancerClass: &lbClass,
+					Type:                  v1.ServiceTypeLoadBalancer,
+					LoadBalancerClass:     &lbClass,
+					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
 				},
 			},
 			forwardingRules: map[string]*composite.ForwardingRule{
@@ -399,8 +407,9 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					},
 				},
 				Spec: v1.ServiceSpec{
-					Type:              v1.ServiceTypeLoadBalancer,
-					LoadBalancerClass: &lbClass,
+					Type:                  v1.ServiceTypeLoadBalancer,
+					LoadBalancerClass:     &lbClass,
+					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
 				},
 			},
 			forwardingRules: map[string]*composite.ForwardingRule{
@@ -443,8 +452,9 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					},
 				},
 				Spec: v1.ServiceSpec{
-					Type:              v1.ServiceTypeLoadBalancer,
-					LoadBalancerClass: &lbClass,
+					Type:                  v1.ServiceTypeLoadBalancer,
+					LoadBalancerClass:     &lbClass,
+					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
 				},
 			},
 			forwardingRules: map[string]*composite.ForwardingRule{
@@ -487,8 +497,9 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					},
 				},
 				Spec: v1.ServiceSpec{
-					Type:              v1.ServiceTypeLoadBalancer,
-					LoadBalancerClass: &lbClass,
+					Type:                  v1.ServiceTypeLoadBalancer,
+					LoadBalancerClass:     &lbClass,
+					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
 				},
 			},
 			forwardingRules: map[string]*composite.ForwardingRule{
@@ -521,8 +532,9 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					},
 				},
 				Spec: v1.ServiceSpec{
-					Type:              v1.ServiceTypeLoadBalancer,
-					LoadBalancerClass: &lbClass,
+					Type:                  v1.ServiceTypeLoadBalancer,
+					LoadBalancerClass:     &lbClass,
+					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
 				},
 			},
 			forwardingRules: map[string]*composite.ForwardingRule{
@@ -558,8 +570,9 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					},
 				},
 				Spec: v1.ServiceSpec{
-					Type:              v1.ServiceTypeLoadBalancer,
-					LoadBalancerClass: &lbClass,
+					Type:                  v1.ServiceTypeLoadBalancer,
+					LoadBalancerClass:     &lbClass,
+					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
 				},
 			},
 			forwardingRules: map[string]*composite.ForwardingRule{
@@ -595,8 +608,9 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					},
 				},
 				Spec: v1.ServiceSpec{
-					Type:              v1.ServiceTypeLoadBalancer,
-					LoadBalancerClass: &lbClass,
+					Type:                  v1.ServiceTypeLoadBalancer,
+					LoadBalancerClass:     &lbClass,
+					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
 				},
 			},
 			forwardingRules: map[string]*composite.ForwardingRule{
@@ -626,8 +640,9 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					Namespace: "default",
 				},
 				Spec: v1.ServiceSpec{
-					Type:              v1.ServiceTypeLoadBalancer,
-					LoadBalancerClass: &lbClass,
+					Type:                  v1.ServiceTypeLoadBalancer,
+					LoadBalancerClass:     &lbClass,
+					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
 				},
 			},
 			expectError:        true,
@@ -650,8 +665,9 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					},
 				},
 				Spec: v1.ServiceSpec{
-					Type:              v1.ServiceTypeLoadBalancer,
-					LoadBalancerClass: &lbClass,
+					Type:                  v1.ServiceTypeLoadBalancer,
+					LoadBalancerClass:     &lbClass,
+					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
 				},
 			},
 			expectError:        true,
@@ -675,8 +691,9 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					},
 				},
 				Spec: v1.ServiceSpec{
-					Type:              v1.ServiceTypeLoadBalancer,
-					LoadBalancerClass: &lbClass,
+					Type:                  v1.ServiceTypeLoadBalancer,
+					LoadBalancerClass:     &lbClass,
+					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
 				},
 			},
 			expectError:        true,
@@ -700,8 +717,9 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					},
 				},
 				Spec: v1.ServiceSpec{
-					Type:              v1.ServiceTypeLoadBalancer,
-					LoadBalancerClass: &lbClass,
+					Type:                  v1.ServiceTypeLoadBalancer,
+					LoadBalancerClass:     &lbClass,
+					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
 				},
 			},
 			expectError:        true,
@@ -769,8 +787,9 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					},
 				},
 				Spec: v1.ServiceSpec{
-					Type:              v1.ServiceTypeLoadBalancer,
-					LoadBalancerClass: &lbClass,
+					Type:                  v1.ServiceTypeLoadBalancer,
+					LoadBalancerClass:     &lbClass,
+					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
 				},
 				Status: v1.ServiceStatus{
 					LoadBalancer: v1.LoadBalancerStatus{
@@ -809,8 +828,9 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					},
 				},
 				Spec: v1.ServiceSpec{
-					Type:              v1.ServiceTypeLoadBalancer,
-					LoadBalancerClass: &lbClass,
+					Type:                  v1.ServiceTypeLoadBalancer,
+					LoadBalancerClass:     &lbClass,
+					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
 				},
 				Status: v1.ServiceStatus{
 					LoadBalancer: v1.LoadBalancerStatus{
@@ -859,8 +879,9 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					},
 				},
 				Spec: v1.ServiceSpec{
-					Type:              v1.ServiceTypeLoadBalancer,
-					LoadBalancerClass: &lbClass,
+					Type:                  v1.ServiceTypeLoadBalancer,
+					LoadBalancerClass:     &lbClass,
+					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
 				},
 				Status: v1.ServiceStatus{
 					LoadBalancer: v1.LoadBalancerStatus{
@@ -898,8 +919,9 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					},
 				},
 				Spec: v1.ServiceSpec{
-					Type:              v1.ServiceTypeLoadBalancer,
-					LoadBalancerClass: &lbClass,
+					Type:                  v1.ServiceTypeLoadBalancer,
+					LoadBalancerClass:     &lbClass,
+					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
 				},
 				Status: v1.ServiceStatus{
 					LoadBalancer: v1.LoadBalancerStatus{
@@ -937,8 +959,9 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					},
 				},
 				Spec: v1.ServiceSpec{
-					Type:              v1.ServiceTypeLoadBalancer,
-					LoadBalancerClass: &lbClass,
+					Type:                  v1.ServiceTypeLoadBalancer,
+					LoadBalancerClass:     &lbClass,
+					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
 				},
 			},
 			forwardingRules: map[string]*composite.ForwardingRule{
@@ -1073,8 +1096,9 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					},
 				},
 				Spec: v1.ServiceSpec{
-					Type:              v1.ServiceTypeLoadBalancer,
-					LoadBalancerClass: &lbClass,
+					Type:                  v1.ServiceTypeLoadBalancer,
+					LoadBalancerClass:     &lbClass,
+					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
 				},
 			},
 			forwardingRules: map[string]*composite.ForwardingRule{
@@ -1109,8 +1133,9 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					},
 				},
 				Spec: v1.ServiceSpec{
-					Type:              v1.ServiceTypeLoadBalancer,
-					LoadBalancerClass: &lbClass,
+					Type:                  v1.ServiceTypeLoadBalancer,
+					LoadBalancerClass:     &lbClass,
+					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
 				},
 			},
 			forwardingRules: map[string]*composite.ForwardingRule{
@@ -1146,8 +1171,9 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					},
 				},
 				Spec: v1.ServiceSpec{
-					Type:              v1.ServiceTypeLoadBalancer,
-					LoadBalancerClass: &lbClass,
+					Type:                  v1.ServiceTypeLoadBalancer,
+					LoadBalancerClass:     &lbClass,
+					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
 				},
 			},
 			forwardingRules: map[string]*composite.ForwardingRule{
@@ -1192,8 +1218,9 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					},
 				},
 				Spec: v1.ServiceSpec{
-					Type:              v1.ServiceTypeLoadBalancer,
-					LoadBalancerClass: &lbClass,
+					Type:                  v1.ServiceTypeLoadBalancer,
+					LoadBalancerClass:     &lbClass,
+					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
 				},
 			},
 			forwardingRules: map[string]*composite.ForwardingRule{
@@ -1255,8 +1282,9 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					},
 				},
 				Spec: v1.ServiceSpec{
-					Type:              v1.ServiceTypeLoadBalancer,
-					LoadBalancerClass: &lbClass,
+					Type:                  v1.ServiceTypeLoadBalancer,
+					LoadBalancerClass:     &lbClass,
+					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
 				},
 			},
 			forwardingRules: map[string]*composite.ForwardingRule{
@@ -1315,8 +1343,9 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					},
 				},
 				Spec: v1.ServiceSpec{
-					Type:              v1.ServiceTypeLoadBalancer,
-					LoadBalancerClass: &lbClass,
+					Type:                  v1.ServiceTypeLoadBalancer,
+					LoadBalancerClass:     &lbClass,
+					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
 				},
 			},
 			forwardingRules: map[string]*composite.ForwardingRule{
@@ -1375,8 +1404,9 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					},
 				},
 				Spec: v1.ServiceSpec{
-					Type:              v1.ServiceTypeLoadBalancer,
-					LoadBalancerClass: &lbClass,
+					Type:                  v1.ServiceTypeLoadBalancer,
+					LoadBalancerClass:     &lbClass,
+					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
 				},
 			},
 			forwardingRules: map[string]*composite.ForwardingRule{
@@ -1445,8 +1475,9 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 					},
 				},
 				Spec: v1.ServiceSpec{
-					Type:              v1.ServiceTypeLoadBalancer,
-					LoadBalancerClass: &lbClass,
+					Type:                  v1.ServiceTypeLoadBalancer,
+					LoadBalancerClass:     &lbClass,
+					ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
 				},
 			},
 			forwardingRules: map[string]*composite.ForwardingRule{
@@ -2056,6 +2087,76 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 			expectCondition:     ipProgrammedCondition("2001:db8::1"),
 			expectedAnnotations: map[string]string{annotations.ExternalHealthCheckKey: "[2001:db8::1]:12345"},
 		},
+		{
+			desc: "ExternalTrafficPolicy Cluster is rejected and clears status and external-hc",
+			svc: standaloneSvc(frName,
+				withExternalTrafficPolicy(v1.ServiceExternalTrafficPolicyCluster),
+				withExternalHCAnnotation("10.0.0.100:12345"),
+				func(svc *v1.Service) {
+					svc.Status.LoadBalancer.Ingress = []v1.LoadBalancerIngress{{IP: frIP}}
+				},
+			),
+			forwardingRules:    frsByName(regionalFR(frName, frIP, "bs")),
+			backendServices:    bssByName(regionalBS("bs", "hc")),
+			healthChecks:       hcsByName(httpHC("hc", 12345)),
+			svcNegs:            standaloneSvcNegs(l4Namer.L4Backend("default", "svc")),
+			expectFRGets:       map[string]int{frName: 0},
+			expectError:        true,
+			expectEventReasons: []string{"UnsupportedExternalTrafficPolicy"},
+			expectEventMessages: map[string]string{
+				"UnsupportedExternalTrafficPolicy": "Only externalTrafficPolicy: Local is supported",
+			},
+			expectCondition: &metav1.Condition{
+				Type:    "ExternalIPProgrammed",
+				Status:  metav1.ConditionFalse,
+				Reason:  "UnsupportedExternalTrafficPolicy",
+				Message: "Only externalTrafficPolicy: Local is supported",
+			},
+			absentAnnotations: []string{annotations.ExternalHealthCheckKey},
+		},
+		{
+			desc:               "Unset ExternalTrafficPolicy is rejected",
+			svc:                standaloneSvc(frName, withExternalTrafficPolicy(""), withExternalHCAnnotation("10.0.0.100:12345")),
+			forwardingRules:    frsByName(regionalFR(frName, frIP, "bs")),
+			backendServices:    bssByName(regionalBS("bs", "hc")),
+			healthChecks:       hcsByName(httpHC("hc", 12345)),
+			svcNegs:            standaloneSvcNegs(l4Namer.L4Backend("default", "svc")),
+			expectFRGets:       map[string]int{frName: 0},
+			expectError:        true,
+			expectEventReasons: []string{"UnsupportedExternalTrafficPolicy"},
+			expectEventMessages: map[string]string{
+				"UnsupportedExternalTrafficPolicy": "Only externalTrafficPolicy: Local is supported",
+			},
+			expectCondition: &metav1.Condition{
+				Type:    "ExternalIPProgrammed",
+				Status:  metav1.ConditionFalse,
+				Reason:  "UnsupportedExternalTrafficPolicy",
+				Message: "Only externalTrafficPolicy: Local is supported",
+			},
+			absentAnnotations: []string{annotations.ExternalHealthCheckKey},
+		},
+		{
+			desc:               "Unsupported ExternalTrafficPolicy takes precedence over missing forwarding rule annotation",
+			svc:                standaloneSvc("", withExternalTrafficPolicy(v1.ServiceExternalTrafficPolicyCluster)),
+			expectError:        true,
+			expectEventReasons: []string{"UnsupportedExternalTrafficPolicy"},
+			absentEventReasons: []string{"NoForwardingRuleRef"},
+			expectCondition: &metav1.Condition{
+				Type:    "ExternalIPProgrammed",
+				Status:  metav1.ConditionFalse,
+				Reason:  "UnsupportedExternalTrafficPolicy",
+				Message: "Only externalTrafficPolicy: Local is supported",
+			},
+		},
+		{
+			desc:               "Status patch failure when ExternalTrafficPolicy is Cluster",
+			svc:                standaloneSvc(frName, withExternalTrafficPolicy(v1.ServiceExternalTrafficPolicyCluster), withExternalHCAnnotation("10.0.0.100:12345")),
+			failStatusPatch:    true,
+			expectError:        true,
+			expectSystemError:  true,
+			expectEventReasons: []string{"UnsupportedExternalTrafficPolicy"},
+			absentAnnotations:  []string{annotations.ExternalHealthCheckKey},
+		},
 	}
 
 	for _, tc := range testCases {
@@ -2383,8 +2484,9 @@ func TestStandaloneNEGLBControllerMetrics_Success(t *testing.T) {
 			},
 		},
 		Spec: v1.ServiceSpec{
-			Type:              v1.ServiceTypeLoadBalancer,
-			LoadBalancerClass: &lbClass,
+			Type:                  v1.ServiceTypeLoadBalancer,
+			LoadBalancerClass:     &lbClass,
+			ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
 		},
 	}
 
@@ -2469,8 +2571,9 @@ func TestStandaloneNEGLBControllerMetrics_UserError(t *testing.T) {
 			},
 		},
 		Spec: v1.ServiceSpec{
-			Type:              v1.ServiceTypeLoadBalancer,
-			LoadBalancerClass: &lbClass,
+			Type:                  v1.ServiceTypeLoadBalancer,
+			LoadBalancerClass:     &lbClass,
+			ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
 		},
 	}
 
@@ -2523,8 +2626,9 @@ func TestStandaloneNEGLBControllerMetrics_SystemError(t *testing.T) {
 			},
 		},
 		Spec: v1.ServiceSpec{
-			Type:              v1.ServiceTypeLoadBalancer,
-			LoadBalancerClass: &lbClass,
+			Type:                  v1.ServiceTypeLoadBalancer,
+			LoadBalancerClass:     &lbClass,
+			ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
 		},
 	}
 
@@ -2589,8 +2693,9 @@ func TestStandaloneNEGLBControllerMetrics_Deletion(t *testing.T) {
 			},
 		},
 		Spec: v1.ServiceSpec{
-			Type:              v1.ServiceTypeLoadBalancer,
-			LoadBalancerClass: &lbClass,
+			Type:                  v1.ServiceTypeLoadBalancer,
+			LoadBalancerClass:     &lbClass,
+			ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
 		},
 	}
 
