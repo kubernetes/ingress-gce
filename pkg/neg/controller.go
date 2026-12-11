@@ -467,7 +467,11 @@ func NewController(
 				negController.enqueueIngressServices(addIng)
 			},
 			DeleteFunc: func(obj interface{}) {
-				delIng := obj.(*v1.Ingress)
+				delIng, ok := utils.ObjectFromDeleteEvent[*v1.Ingress](obj)
+				if !ok {
+					logger.Error(nil, "Invalid object type", "type", fmt.Sprintf("%T", obj))
+					return
+				}
 				if !utils.IsGLBCIngress(delIng) {
 					logger.V(4).Info("Ignoring delete for ingress based on annotation", "ingress", klog.KObj(delIng), "annotation", annotations.IngressClassKey)
 					return
@@ -521,7 +525,11 @@ func NewController(
 			negController.enqueueNode(node)
 		},
 		DeleteFunc: func(obj interface{}) {
-			node := obj.(*apiv1.Node)
+			node, ok := utils.ObjectFromDeleteEvent[*apiv1.Node](obj)
+			if !ok {
+				logger.Error(nil, "Invalid object type", "type", fmt.Sprintf("%T", obj))
+				return
+			}
 			negController.enqueueNode(node)
 		},
 		UpdateFunc: func(old, cur interface{}) {
