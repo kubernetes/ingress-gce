@@ -2056,6 +2056,78 @@ func TestStandaloneNEGLBSync(t *testing.T) {
 			expectCondition:     ipProgrammedCondition("2001:db8::1"),
 			expectedAnnotations: map[string]string{annotations.ExternalHealthCheckKey: "[2001:db8::1]:12345"},
 		},
+		{
+			desc:               "Project-only forwarding rule URL does not panic and is rejected",
+			svc:                standaloneSvc("projects/" + project),
+			expectError:        true,
+			expectEventReasons: []string{"ForwardingRuleUnusable"},
+			expectEventMessages: map[string]string{
+				"ForwardingRuleUnusable": "missing resource key",
+			},
+			expectCondition: &metav1.Condition{
+				Type:    "ExternalIPProgrammed",
+				Status:  metav1.ConditionFalse,
+				Reason:  "InvalidForwardingRule",
+				Message: "The custom forwarding rule reference is invalid",
+			},
+		},
+		{
+			desc:               "Non-forwardingRules resource URL is rejected",
+			svc:                standaloneSvc(fmt.Sprintf("https://www.googleapis.com/compute/v1/projects/%s/regions/%s/backendServices/bs", project, region)),
+			forwardingRules:    frsByName(regionalFR("bs", frIP, "bs")),
+			backendServices:    bssByName(regionalBS("bs", "hc")),
+			svcNegs:            standaloneSvcNegs(l4Namer.L4Backend("default", "svc")),
+			expectFRGets:       map[string]int{"bs": 0},
+			expectError:        true,
+			expectEventReasons: []string{"ForwardingRuleUnusable"},
+			expectEventMessages: map[string]string{
+				"ForwardingRuleUnusable": `expected resource type forwardingRules, got "backendServices"`,
+			},
+			expectCondition: &metav1.Condition{
+				Type:    "ExternalIPProgrammed",
+				Status:  metav1.ConditionFalse,
+				Reason:  "InvalidForwardingRule",
+				Message: "The custom forwarding rule reference is invalid",
+			},
+		},
+		{
+			desc:               "Zonal forwarding rule URL is rejected",
+			svc:                standaloneSvc(fmt.Sprintf("https://www.googleapis.com/compute/v1/projects/%s/zones/%s/forwardingRules/fr1", project, snegTestZone)),
+			forwardingRules:    frsByName(globalFR("fr1", "bs", frIP)),
+			backendServices:    bssByName(globalBS("bs", "hc")),
+			svcNegs:            standaloneSvcNegs(l4Namer.L4Backend("default", "svc")),
+			expectFRGets:       map[string]int{"fr1": 0},
+			expectError:        true,
+			expectEventReasons: []string{"ForwardingRuleUnusable"},
+			expectEventMessages: map[string]string{
+				"ForwardingRuleUnusable": "zonal forwarding rules are not supported",
+			},
+			expectCondition: &metav1.Condition{
+				Type:    "ExternalIPProgrammed",
+				Status:  metav1.ConditionFalse,
+				Reason:  "InvalidForwardingRule",
+				Message: "The custom forwarding rule reference is invalid",
+			},
+		},
+		{
+			desc:               "Cross-project forwarding rule URL is rejected",
+			svc:                standaloneSvc("https://www.googleapis.com/compute/v1/projects/other-project/global/forwardingRules/fr1"),
+			forwardingRules:    frsByName(globalFR("fr1", "bs", frIP)),
+			backendServices:    bssByName(globalBS("bs", "hc")),
+			svcNegs:            standaloneSvcNegs(l4Namer.L4Backend("default", "svc")),
+			expectFRGets:       map[string]int{"fr1": 0},
+			expectError:        true,
+			expectEventReasons: []string{"ForwardingRuleUnusable"},
+			expectEventMessages: map[string]string{
+				"ForwardingRuleUnusable": `project "other-project" does not match cluster project "test-project"`,
+			},
+			expectCondition: &metav1.Condition{
+				Type:    "ExternalIPProgrammed",
+				Status:  metav1.ConditionFalse,
+				Reason:  "InvalidForwardingRule",
+				Message: "The custom forwarding rule reference is invalid",
+			},
+		},
 	}
 
 	for _, tc := range testCases {

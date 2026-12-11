@@ -3220,8 +3220,19 @@ func TestUpdateL4PreprovisioningZones(t *testing.T) {
 		t.Errorf("expected map to remain empty for non-standalone LB class service")
 	}
 
-	// Switch to standalone LB class -> detects zones
+	// Switch to standalone LB class on non-LoadBalancer service -> ignored
+	svc.Spec.Type = v1.ServiceTypeClusterIP
 	svc.Spec.LoadBalancerClass = &standaloneClass
+	testContext.ServiceInformer.GetIndexer().Update(svc)
+	if manager.updatePreprovisioningZones(key, negtypes.VmIpEndpointType) {
+		t.Errorf("expected false for non-LoadBalancer service with standalone LB class")
+	}
+	if _, ok := manager.svcPreprovisioningZonesMap[l4MapKey]; ok {
+		t.Errorf("expected map to remain empty for non-LoadBalancer service with standalone LB class")
+	}
+
+	// Switch to LoadBalancer type -> detects zones
+	svc.Spec.Type = v1.ServiceTypeLoadBalancer
 	testContext.ServiceInformer.GetIndexer().Update(svc)
 	if !manager.updatePreprovisioningZones(key, negtypes.VmIpEndpointType) {
 		t.Errorf("expected true when standalone service has zones")
