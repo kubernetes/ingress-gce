@@ -1,7 +1,9 @@
 package informerset
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	networkclient "github.com/GoogleCloudPlatform/gke-networking-api/client/network/clientset/versioned"
 	networkfake "github.com/GoogleCloudPlatform/gke-networking-api/client/network/clientset/versioned/fake"
@@ -441,5 +443,98 @@ func TestFilterByProviderConfig_AllowMissingOnNodes(t *testing.T) {
 		if !expectedPodNames[pod.Name] {
 			t.Errorf("Unexpected pod in filtered list: %s", pod.Name)
 		}
+	}
+}
+
+// TestNewInformerSet_RegistersProviderConfigIndexer verifies that every informer
+// gets the ProviderConfig label indexer before it starts, so filtered informers
+// don't need to add indexers to running informers.
+func TestNewInformerSet_RegistersProviderConfigIndexer(t *testing.T) {
+	flags.F.ProviderConfigNameLabelKey = "provider-config-name-label"
+
+	inf := NewInformerSet(
+		k8sfake.NewSimpleClientset(),
+		svcnegfake.NewSimpleClientset(),
+		negbindingfake.NewSimpleClientset(),
+		networkfake.NewSimpleClientset(),
+		nodetopologyfake.NewSimpleClientset(),
+		metav1.Duration{Duration: 0},
+	)
+
+	all := inf.allInformers()
+	if len(all) != 10 {
+		t.Fatalf("allInformers() returned %d informers, want 10", len(all))
+	}
+	for i, informer := range all {
+		if _, ok := informer.GetIndexer().GetIndexers()[flags.F.ProviderConfigNameLabelKey]; !ok {
+			t.Errorf("informer %d has no %q indexer", i, flags.F.ProviderConfigNameLabelKey)
+		}
+	}
+}
+
+// TestFilterByProviderConfig_CleanupStopsEvents verifies that Cleanup removes the
+// handlers registered through a filtered set, so a stopped ProviderConfig no
+// longer receives events from the shared informers.
+func TestFilterByProviderConfig_CleanupStopsEvents(t *testing.T) {
+	flags.F.ProviderConfigNameLabelKey = "provider-config-name-label"
+	logger, _ := ktesting.NewTestContext(t)
+
+	kubeClient := k8sfake.NewSimpleClientset()
+	for _, r := range []struct {
+		res string
+		obj runtime.Object
+	}{
+		{"ingresses", &networkingv1.Ingress{ObjectMeta: test.DefaultBookmarkObjectMeta}},
+		{"services", &corev1.Service{ObjectMeta: test.DefaultBookmarkObjectMeta}},
+		{"pods", &corev1.Pod{ObjectMeta: test.DefaultBookmarkObjectMeta}},
+		{"nodes", &corev1.Node{ObjectMeta: test.DefaultBookmarkObjectMeta}},
+		{"endpointslices", &discoveryv1.EndpointSlice{ObjectMeta: test.DefaultBookmarkObjectMeta}},
+	} {
+		test.PrependBookmarkReactor(&kubeClient.Fake, kubeClient.Tracker(), r.res, r.obj)
+	}
+
+	inf := NewInformerSet(kubeClient, nil, nil, nil, nil, metav1.Duration{Duration: 0})
+	stop := make(chan struct{})
+	defer close(stop)
+	if err := inf.Start(stop, logger); err != nil {
+		t.Fatalf("Start() returned error: %v", err)
+	}
+
+	filtered := inf.FilterByProviderConfig("pc-1")
+	added := make(chan string, 10)
+	if _, err := filtered.Service.AddEventHandler(cache.ResourceEventHandlerFuncs{
+		AddFunc: func(obj any) { added <- obj.(*corev1.Service).Name },
+	}); err != nil {
+		t.Fatalf("AddEventHandler() returned error: %v", err)
+	}
+
+	createSvc := func(name string) {
+		t.Helper()
+		svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: "default",
+			Labels:    map[string]string{flags.F.ProviderConfigNameLabelKey: "pc-1"},
+		}}
+		if _, err := kubeClient.CoreV1().Services("default").Create(context.Background(), svc, metav1.CreateOptions{}); err != nil {
+			t.Fatalf("Create(%s) returned error: %v", name, err)
+		}
+	}
+
+	createSvc("before-cleanup")
+	select {
+	case got := <-added:
+		if got != "before-cleanup" {
+			t.Fatalf("handler got Add for %q, want %q", got, "before-cleanup")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("handler did not get the Add event before Cleanup")
+	}
+
+	filtered.Cleanup()
+	createSvc("after-cleanup")
+	select {
+	case got := <-added:
+		t.Errorf("handler got Add for %q after Cleanup, want no events", got)
+	case <-time.After(time.Second):
 	}
 }
