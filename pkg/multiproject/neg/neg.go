@@ -73,6 +73,7 @@ func StartNEGController(
 	zoneGetter, err := zonegetter.NewZoneGetter(filteredInformers.Node, filteredInformers.NodeTopology, cloud.SubnetworkURL())
 	if err != nil {
 		logger.Error(err, "failed to initialize zone getter")
+		filteredInformers.Cleanup()
 		return nil, fmt.Errorf("failed to initialize zonegetter: %v", err)
 	}
 
@@ -85,6 +86,7 @@ func StartNEGController(
 	tenantSyncerMetrics, err := syncMetrics.NewNegMetricsCollectorWithFactory(flags.F.NegMetricsExportInterval, mtFactory, logger)
 	if err != nil {
 		mtFactory.Cleanup()
+		filteredInformers.Cleanup()
 		return nil, fmt.Errorf("failed to initialize syncer metrics: %w", err)
 	}
 
@@ -123,6 +125,7 @@ func StartNEGController(
 	)
 	if err != nil {
 		mtFactory.Cleanup()
+		filteredInformers.Cleanup()
 		return nil, fmt.Errorf("failed to create NEG controller: %w", err)
 	}
 
@@ -144,6 +147,8 @@ func StartNEGController(
 			// ForceCleanupTenant after the 24-hour grace period (or by pre-register Unregister
 			// above if the tenant is restarted earlier).
 			mtFactory.Cleanup()
+			// Remove this ProviderConfig's handlers from the shared informers.
+			filteredInformers.Cleanup()
 		}()
 		select {
 		case <-globalStopCh:
