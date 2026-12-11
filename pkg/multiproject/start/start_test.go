@@ -17,10 +17,14 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/dynamic"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
@@ -36,7 +40,6 @@ import (
 	negtypes "k8s.io/ingress-gce/pkg/neg/types"
 	"k8s.io/ingress-gce/pkg/negannotation"
 	negbindingfake "k8s.io/ingress-gce/pkg/negbinding/client/clientset/versioned/fake"
-	pcclientfake "k8s.io/ingress-gce/pkg/providerconfig/client/clientset/versioned/fake"
 	svcnegfake "k8s.io/ingress-gce/pkg/svcneg/client/clientset/versioned/fake"
 	"k8s.io/ingress-gce/pkg/test"
 	"k8s.io/ingress-gce/pkg/utils/namer"
@@ -216,7 +219,7 @@ func TestStartProviderConfigIntegration(t *testing.T) {
 		t.Run(tc.desc, func(t *testing.T) {
 			// Build fake clients.
 			kubeClient := fake.NewSimpleClientset()
-			pcClient := pcclientfake.NewSimpleClientset()
+			pcClient := newFakeProviderConfigClient()
 			svcNegClient := svcnegfake.NewSimpleClientset()
 			negBindingClient := negbindingfake.NewSimpleClientset()
 			networkClient := networkfake.NewSimpleClientset()
@@ -236,9 +239,7 @@ func TestStartProviderConfigIntegration(t *testing.T) {
 				test.PrependBookmarkReactor(&kubeClient.Fake, kubeClient.Tracker(), r.res, r.obj)
 			}
 
-			test.PrependBookmarkReactor(&pcClient.Fake, pcClient.Tracker(), "providerconfigs", &providerconfigv1.ProviderConfig{
-				ObjectMeta: test.DefaultBookmarkObjectMeta,
-			})
+			test.PrependBookmarkReactor(&pcClient.Fake, pcClient.Tracker(), "providerconfigs", providerConfigBookmark())
 
 			test.PrependBookmarkReactor(&svcNegClient.Fake, svcNegClient.Tracker(), "servicenetworkendpointgroups", &svcnegv1.ServiceNetworkEndpointGroup{
 				ObjectMeta: test.DefaultBookmarkObjectMeta,
@@ -315,7 +316,7 @@ func TestStartProviderConfigIntegration(t *testing.T) {
 					addressPrefix,
 				)
 
-				if _, err := pcClient.CloudV1().ProviderConfigs().Create(ctx, pc, metav1.CreateOptions{}); err != nil {
+				if err := createProviderConfig(ctx, pcClient, pc); err != nil {
 					t.Fatalf("Failed to create ProviderConfig %q: %v", pc.Name, err)
 				}
 			}
@@ -373,7 +374,7 @@ func TestStartProviderConfigIntegration(t *testing.T) {
 func TestSharedInformers_PC1Stops_PC2AndPC3KeepWorking(t *testing.T) {
 	// Fake clients / factories
 	kubeClient := fake.NewSimpleClientset()
-	pcClient := pcclientfake.NewSimpleClientset()
+	pcClient := newFakeProviderConfigClient()
 	svcNegClient := svcnegfake.NewSimpleClientset()
 	negBindingClient := negbindingfake.NewSimpleClientset()
 	networkClient := networkfake.NewSimpleClientset()
@@ -393,9 +394,7 @@ func TestSharedInformers_PC1Stops_PC2AndPC3KeepWorking(t *testing.T) {
 		test.PrependBookmarkReactor(&kubeClient.Fake, kubeClient.Tracker(), r.res, r.obj)
 	}
 
-	test.PrependBookmarkReactor(&pcClient.Fake, pcClient.Tracker(), "*", &providerconfigv1.ProviderConfig{
-		ObjectMeta: test.DefaultBookmarkObjectMeta,
-	})
+	test.PrependBookmarkReactor(&pcClient.Fake, pcClient.Tracker(), "*", providerConfigBookmark())
 
 	test.PrependBookmarkReactor(&svcNegClient.Fake, svcNegClient.Tracker(), "servicenetworkendpointgroups", &svcnegv1.ServiceNetworkEndpointGroup{
 		ObjectMeta: test.DefaultBookmarkObjectMeta,
@@ -476,7 +475,7 @@ func TestSharedInformers_PC1Stops_PC2AndPC3KeepWorking(t *testing.T) {
 func createPC(
 	ctx context.Context,
 	t *testing.T,
-	pcClient *pcclientfake.Clientset,
+	pcClient dynamic.Interface,
 	name, owner, projectID string,
 	projectNumber int64,
 	network, subnet string,
@@ -503,7 +502,7 @@ func createPC(
 			},
 		},
 	}
-	if _, err := pcClient.CloudV1().ProviderConfigs().Create(ctx, pc, metav1.CreateOptions{}); err != nil {
+	if err := createProviderConfig(ctx, pcClient, pc); err != nil {
 		t.Fatalf("create ProviderConfig %q: %v", name, err)
 	}
 	if err := waitForProviderConfigFinalizer(ctx, t, pcClient, pc); err != nil {
@@ -515,7 +514,7 @@ func createPC(
 func markPCDeletingAndWait(
 	ctx context.Context,
 	t *testing.T,
-	pcClient *pcclientfake.Clientset,
+	pcClient dynamic.Interface,
 	pc *providerconfigv1.ProviderConfig,
 ) {
 	t.Helper()
@@ -529,7 +528,7 @@ func markPCDeletingAndWait(
 	cp := pc.DeepCopy()
 	now := metav1.NewTime(time.Now())
 	cp.DeletionTimestamp = &now
-	if _, err := pcClient.CloudV1().ProviderConfigs().Update(ctx, cp, metav1.UpdateOptions{}); err != nil {
+	if err := updateProviderConfig(ctx, pcClient, cp); err != nil {
 		t.Fatalf("mark %s deleting: %v", pc.Name, err)
 	}
 	if err := waitForProviderConfigFinalizerRemoved(ctx, t, pcClient, pc.Name); err != nil {
@@ -712,13 +711,13 @@ func checkSvcNEG(
 func waitForProviderConfigFinalizer(
 	ctx context.Context,
 	t *testing.T,
-	pcClient *pcclientfake.Clientset,
+	pcClient dynamic.Interface,
 	pc *providerconfigv1.ProviderConfig,
 ) error {
 	t.Helper()
 
 	return wait.PollImmediate(time.Second, defaultTimeout, func() (bool, error) {
-		pcCheck, err := pcClient.CloudV1().ProviderConfigs().Get(ctx, pc.Name, metav1.GetOptions{})
+		pcCheck, err := getProviderConfig(ctx, pcClient, pc.Name)
 		if err != nil {
 			return false, err
 		}
@@ -942,12 +941,12 @@ func getTestEndpointSlices(
 func waitForProviderConfigFinalizerRemoved(
 	ctx context.Context,
 	t *testing.T,
-	pcClient *pcclientfake.Clientset,
+	pcClient dynamic.Interface,
 	name string,
 ) error {
 	t.Helper()
 	return wait.PollImmediate(50*time.Millisecond, defaultTimeout, func() (bool, error) {
-		current, err := pcClient.CloudV1().ProviderConfigs().Get(ctx, name, metav1.GetOptions{})
+		current, err := getProviderConfig(ctx, pcClient, name)
 		if apierrors.IsNotFound(err) {
 			return true, nil
 		}
@@ -1045,7 +1044,7 @@ func TestProviderConfigErrorCases(t *testing.T) {
 		t.Run(tc.desc, func(t *testing.T) {
 			// Build fake clients.
 			kubeClient := fake.NewSimpleClientset()
-			pcClient := pcclientfake.NewSimpleClientset()
+			pcClient := newFakeProviderConfigClient()
 			svcNegClient := svcnegfake.NewSimpleClientset()
 			negBindingClient := negbindingfake.NewSimpleClientset()
 			networkClient := networkfake.NewSimpleClientset()
@@ -1065,9 +1064,7 @@ func TestProviderConfigErrorCases(t *testing.T) {
 				test.PrependBookmarkReactor(&kubeClient.Fake, kubeClient.Tracker(), r.res, r.obj)
 			}
 
-			test.PrependBookmarkReactor(&pcClient.Fake, pcClient.Tracker(), "providerconfigs", &providerconfigv1.ProviderConfig{
-				ObjectMeta: test.DefaultBookmarkObjectMeta,
-			})
+			test.PrependBookmarkReactor(&pcClient.Fake, pcClient.Tracker(), "providerconfigs", providerConfigBookmark())
 
 			test.PrependBookmarkReactor(&svcNegClient.Fake, svcNegClient.Tracker(), "servicenetworkendpointgroups", &svcnegv1.ServiceNetworkEndpointGroup{
 				ObjectMeta: test.DefaultBookmarkObjectMeta,
@@ -1124,7 +1121,7 @@ func TestProviderConfigErrorCases(t *testing.T) {
 
 			// Create the ProviderConfig if provided
 			if tc.providerConfig != nil {
-				if _, err := pcClient.CloudV1().ProviderConfigs().Create(ctx, tc.providerConfig, metav1.CreateOptions{}); err != nil {
+				if err := createProviderConfig(ctx, pcClient, tc.providerConfig); err != nil {
 					t.Fatalf("Failed to create ProviderConfig: %v", err)
 				}
 				t.Logf("Created ProviderConfig %q", tc.providerConfig.Name)
@@ -1187,4 +1184,64 @@ func TestProviderConfigErrorCases(t *testing.T) {
 			}
 		})
 	}
+}
+
+// providerConfigGVR is the GroupVersionResource of the ProviderConfig CRD.
+var providerConfigGVR = schema.GroupVersionResource{Group: "cloud.gke.io", Version: "v1", Resource: "providerconfigs"}
+
+// newFakeProviderConfigClient returns a fake dynamic client that serves ProviderConfigs.
+func newFakeProviderConfigClient() *dynamicfake.FakeDynamicClient {
+	return dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
+		map[schema.GroupVersionResource]string{providerConfigGVR: "ProviderConfigList"})
+}
+
+// providerConfigBookmark returns the initial-events-end bookmark for ProviderConfig watches.
+func providerConfigBookmark() *unstructured.Unstructured {
+	u := &unstructured.Unstructured{}
+	u.SetAPIVersion("cloud.gke.io/v1")
+	u.SetKind("ProviderConfig")
+	u.SetResourceVersion(test.DefaultBookmarkObjectMeta.ResourceVersion)
+	u.SetAnnotations(test.DefaultBookmarkObjectMeta.Annotations)
+	return u
+}
+
+func toUnstructuredProviderConfig(pc *providerconfigv1.ProviderConfig) (*unstructured.Unstructured, error) {
+	obj, err := runtime.DefaultUnstructuredConverter.ToUnstructured(pc)
+	if err != nil {
+		return nil, err
+	}
+	u := &unstructured.Unstructured{Object: obj}
+	u.SetAPIVersion("cloud.gke.io/v1")
+	u.SetKind("ProviderConfig")
+	return u, nil
+}
+
+func createProviderConfig(ctx context.Context, client dynamic.Interface, pc *providerconfigv1.ProviderConfig) error {
+	u, err := toUnstructuredProviderConfig(pc)
+	if err != nil {
+		return err
+	}
+	_, err = client.Resource(providerConfigGVR).Create(ctx, u, metav1.CreateOptions{})
+	return err
+}
+
+func updateProviderConfig(ctx context.Context, client dynamic.Interface, pc *providerconfigv1.ProviderConfig) error {
+	u, err := toUnstructuredProviderConfig(pc)
+	if err != nil {
+		return err
+	}
+	_, err = client.Resource(providerConfigGVR).Update(ctx, u, metav1.UpdateOptions{})
+	return err
+}
+
+func getProviderConfig(ctx context.Context, client dynamic.Interface, name string) (*providerconfigv1.ProviderConfig, error) {
+	u, err := client.Resource(providerConfigGVR).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return nil, err
+	}
+	pc := &providerconfigv1.ProviderConfig{}
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, pc); err != nil {
+		return nil, err
+	}
+	return pc, nil
 }
