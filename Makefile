@@ -71,5 +71,33 @@ push-e2e:
 generate:
 	hack/update-codegen.sh
 # run linters, ensure generated code, etc.
-verify:
-	hack/verify-all.sh
+.PHONY: verify
+verify: build-dirs
+	@set -e;                                                               \
+	git_common_dir="$$(git rev-parse --git-common-dir)";                   \
+	git_common_dir="$$(cd "$$git_common_dir" && pwd -P)";                  \
+	set --;                                                                \
+	if [ "$$git_common_dir" != "$$(pwd -P)/.git" ]; then                   \
+	    set -- -v "$$git_common_dir:$$git_common_dir";                     \
+	fi;                                                                    \
+	docker run                                                             \
+	    --rm                                                               \
+	    --sig-proxy=true                                                   \
+	    -u "$$(id -u):$$(id -g)"                                           \
+	    -e HOME=/tmp                                                       \
+	    -e GOCACHE=/.cache/go-build                                        \
+	    -e GOTOOLCHAIN=local                                               \
+	    -e GOFLAGS=-modcacherw                                             \
+	    -e GIT_CONFIG_COUNT=1                                              \
+	    -e GIT_CONFIG_KEY_0=safe.directory                                 \
+	    -e GIT_CONFIG_VALUE_0='*'                                          \
+	    -e PULL_BASE_REF                                                   \
+	    -e PULL_PULL_SHA                                                   \
+	    -e PULL_TITLE                                                      \
+	    -v "$$(pwd -P)/.go:/go"                                            \
+	    -v "$$(pwd -P):/src"                                               \
+	    -v "$$(pwd -P)/.go/cache:/.cache/go-build"                         \
+	    "$$@"                                                              \
+	    -w /src                                                            \
+	    "$(BUILD_IMAGE)"                                                   \
+	    ./hack/verify-all.sh
