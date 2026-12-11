@@ -67,27 +67,33 @@ type l4HealthChecks struct {
 	cloud               *gce.Cloud
 	recorder            record.EventRecorder
 	useDenyFirewalls    bool
+	// useLongIPv6HCFirewallNames names non-shared IPv6 health check firewall rules so
+	// that they stay unique for long namespace/name combinations (see
+	// namer.L4IPv6HealthCheckFirewallLong).
+	useLongIPv6HCFirewallNames bool
 }
 
-func NewL4HealthChecks(cloud *gce.Cloud, recorder record.EventRecorder, logger klog.Logger, useDenyFirewalls bool) *l4HealthChecks {
+func NewL4HealthChecks(cloud *gce.Cloud, recorder record.EventRecorder, logger klog.Logger, useDenyFirewalls, useLongIPv6HCFirewallNames bool) *l4HealthChecks {
 	logger = logger.WithName("L4HealthChecks")
 	return &l4HealthChecks{
-		sharedResourcesLock: sharedLock,
-		cloud:               cloud,
-		recorder:            recorder,
-		hcProvider:          NewHealthChecks(cloud, meta.VersionGA, logger),
-		useDenyFirewalls:    useDenyFirewalls,
+		sharedResourcesLock:        sharedLock,
+		cloud:                      cloud,
+		recorder:                   recorder,
+		hcProvider:                 NewHealthChecks(cloud, meta.VersionGA, logger),
+		useDenyFirewalls:           useDenyFirewalls,
+		useLongIPv6HCFirewallNames: useLongIPv6HCFirewallNames,
 	}
 }
 
 // Fake creates instance of l4HealthChecks with independent lock. Use for test only.
 func Fake(cloud *gce.Cloud, recorder record.EventRecorder) *l4HealthChecks {
 	return &l4HealthChecks{
-		sharedResourcesLock: &sync.Mutex{},
-		cloud:               cloud,
-		recorder:            recorder,
-		hcProvider:          NewHealthChecks(cloud, meta.VersionGA, klog.TODO()),
-		useDenyFirewalls:    true,
+		sharedResourcesLock:        &sync.Mutex{},
+		cloud:                      cloud,
+		recorder:                   recorder,
+		hcProvider:                 NewHealthChecks(cloud, meta.VersionGA, klog.TODO()),
+		useDenyFirewalls:           true,
+		useLongIPv6HCFirewallNames: true,
 	}
 }
 
@@ -224,13 +230,13 @@ func (l4hc *l4HealthChecks) ensureHealthCheck(hcName string, svcName types.Names
 // L4 ILB and L4 NetLB Services with ExternalTrafficPolicy=Cluster use the same firewall
 // rule at global scope.
 func (l4hc *l4HealthChecks) ensureFirewall(l4Type utils.L4LBType, ipVersion address.IPVersion, isSharedHC bool, svc *corev1.Service, namer namer.L4ResourcesNamer, hcPort int32, nodeNames []string, hcResult *EnsureHealthCheckResult, svcNetwork network.NetworkInfo, svcLogger klog.Logger) {
-	var hcFwName string
+	var hcFwName, otherFwName string
 	var gceResourceInError string
 	ipFamily := "IPv4"
 
 	if ipVersion == address.IPv6Version {
 		ipFamily = "IPv6"
-		hcFwName = namer.L4IPv6HealthCheckFirewall(svc.Namespace, svc.Name, isSharedHC)
+		hcFwName, otherFwName = l4hc.ipv6HealthCheckFirewallNames(namer, svc, isSharedHC)
 		gceResourceInError = annotations.FirewallForHealthcheckIPv6Resource
 	} else {
 		hcFwName = namer.L4HealthCheckFirewall(svc.Namespace, svc.Name, isSharedHC)
@@ -261,9 +267,17 @@ func (l4hc *l4HealthChecks) ensureFirewall(l4Type utils.L4LBType, ipVersion addr
 		Priority:     l4hc.firewallPriority(),
 	}
 
-	wasUpdated, err := firewalls.EnsureL4LBFirewallForHc(svc, isSharedHC, &hcFWRParams, l4hc.cloud, l4hc.recorder, fwLogger)
+	nsName := utils.ServiceKeyFunc(svc.Namespace, svc.Name)
+	wasUpdated, err := firewalls.EnsureL4FirewallRule(l4hc.cloud, nsName, &hcFWRParams, isSharedHC, fwLogger)
 	hcResult.WasFirewallUpdated = wasUpdated == l4utils.ResourceUpdate || hcResult.WasFirewallUpdated == l4utils.ResourceUpdate
 
+	// On a Shared VPC cluster without firewall permissions the rule can't be created or
+	// updated. An event asks the security admin to do it, and the sync continues.
+	fwErr, needsSecurityAdmin := err.(*firewalls.FirewallXPNError)
+	if needsSecurityAdmin {
+		l4hc.recorder.Event(svc, corev1.EventTypeNormal, "XPN", fwErr.Message)
+		err = nil
+	}
 	if err != nil {
 		fwLogger.Error(err, fmt.Sprintf("Error ensuring %s Firewall for health check for service", ipFamily))
 		hcResult.GceResourceInError = gceResourceInError
@@ -272,10 +286,66 @@ func (l4hc *l4HealthChecks) ensureFirewall(l4Type utils.L4LBType, ipVersion addr
 	}
 
 	if ipVersion == address.IPv6Version {
+		// The rule with the other name is deleted only once the rule in use is in place,
+		// so that health checks stay allowed throughout a migration or a rollback.
+		if !needsSecurityAdmin && otherFwName != hcFwName {
+			if err := l4hc.cleanupOtherSchemaIPv6HealthCheckFirewall(svc, otherFwName, fwLogger); err != nil {
+				fwLogger.Error(err, "Error cleaning up IPv6 firewall for health check with the other naming schema")
+				hcResult.GceResourceInError = gceResourceInError
+				hcResult.Err = err
+				return
+			}
+		}
 		hcResult.HCFirewallRuleIPv6Name = hcFwName
 	} else {
 		hcResult.HCFirewallRuleName = hcFwName
 	}
+}
+
+// ipv6HealthCheckFirewallNames returns the name of the IPv6 health check firewall rule of
+// the Service that is in use, and its other name: the truncated name when long names are
+// in use and vice versa. The two names are equal for shared health checks and for Services
+// with len(namespace)+len(name) < 32.
+func (l4hc *l4HealthChecks) ipv6HealthCheckFirewallNames(namer namer.L4ResourcesNamer, svc *corev1.Service, isSharedHC bool) (inUse, other string) {
+	truncated := namer.L4IPv6HealthCheckFirewall(svc.Namespace, svc.Name, isSharedHC)
+	long := namer.L4IPv6HealthCheckFirewallLong(svc.Namespace, svc.Name, isSharedHC)
+	if l4hc.useLongIPv6HCFirewallNames {
+		return long, truncated
+	}
+	return truncated, long
+}
+
+// cleanupOtherSchemaIPv6HealthCheckFirewall deletes the IPv6 health check firewall rule
+// `otherFwName`, which a migration to long names or a rollback leaves behind.
+//
+// The rule is looked up with a GET first. This runs on every sync, and a DELETE of a rule
+// that doesn't exist fails with 404.
+//
+// A truncated `otherFwName` may also be the rule of another Service with the same trimmed
+// namespace/name prefix. Deleting it is safe: that Service is migrated by its own sync and
+// the colliding rule is already broken.
+func (l4hc *l4HealthChecks) cleanupOtherSchemaIPv6HealthCheckFirewall(svc *corev1.Service, otherFwName string, fwLogger klog.Logger) error {
+	logger := fwLogger.WithValues("otherSchemaHealthcheckFirewallName", otherFwName)
+
+	exists, err := l4hc.firewallExists(otherFwName)
+	if err != nil || !exists {
+		return err
+	}
+	logger.V(2).Info("Deleting IPv6 firewall for health check with the other naming schema")
+	return l4hc.deleteFirewall(otherFwName, svc, logger)
+}
+
+// firewallExists returns whether the firewall rule `name` exists. Firewall rules are
+// global resources, so the lookup takes no scope.
+func (l4hc *l4HealthChecks) firewallExists(name string) (bool, error) {
+	_, err := firewalls.NewFirewallAdapter(l4hc.cloud).GetFirewall(name)
+	if err == nil {
+		return true, nil
+	}
+	if utils.IsNotFoundError(err) {
+		return false, nil
+	}
+	return false, err
 }
 
 func (l4hc *l4HealthChecks) firewallPriority() *int {
@@ -368,7 +438,7 @@ func (l4hc *l4HealthChecks) deleteIPv6HealthCheckFirewall(svc *corev1.Service, n
 	start := time.Now()
 
 	hcName := namer.L4HealthCheck(svc.Namespace, svc.Name, isSharedHC)
-	ipv6hcFwName := namer.L4IPv6HealthCheckFirewall(svc.Namespace, svc.Name, isSharedHC)
+	ipv6hcFwName, otherFwName := l4hc.ipv6HealthCheckFirewallNames(namer, svc, isSharedHC)
 
 	fwLogger := svcLogger.WithValues("healthcheckFirewallName", ipv6hcFwName)
 	fwLogger.V(3).Info("Deleting IPv6 Firewall for a healthcheck")
@@ -376,7 +446,15 @@ func (l4hc *l4HealthChecks) deleteIPv6HealthCheckFirewall(svc *corev1.Service, n
 		fwLogger.V(3).Info("Finished deleting IPv6 Firewall for a healthcheck", "timeTaken", time.Since(start))
 	}()
 
-	return l4hc.deleteHealthCheckFirewall(svc, hcName, ipv6hcFwName, isSharedHC, l4type, fwLogger)
+	resourceInError, err := l4hc.deleteHealthCheckFirewall(svc, hcName, ipv6hcFwName, isSharedHC, l4type, fwLogger)
+	if err != nil || otherFwName == ipv6hcFwName {
+		return resourceInError, err
+	}
+	// The rule with the other name is left behind if the Service is deleted after the
+	// naming flag was flipped and before it was resynced. It is deleted without a lookup:
+	// unlike a sync, a deletion runs once, and a rule that doesn't exist is ignored.
+	otherFwLogger := svcLogger.WithValues("healthcheckFirewallName", otherFwName)
+	return l4hc.deleteHealthCheckFirewall(svc, hcName, otherFwName, isSharedHC, l4type, otherFwLogger)
 }
 
 func (l4hc *l4HealthChecks) deleteHealthCheckFirewall(svc *corev1.Service, hcName, hcFwName string, sharedHC bool, l4Type utils.L4LBType, fwLogger klog.Logger) (string, error) {
