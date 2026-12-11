@@ -467,10 +467,12 @@ func (l4 *L4) EnsureInternalLoadBalancer(nodeNames []string, svc *corev1.Service
 		l4.svcLogger.Error(err, "Failed to lookup existing backend service, ignoring err")
 	}
 
-	// Reserve existing IP address before making any changes
+	// The addresses are only reserved when a forwarding rule is created, or deleted to be
+	// re-created, and released at the end of the sync (see address.Holder). A sync that
+	// leaves the forwarding rules in place doesn't touch addresses.
 	var existingIPv4FR *composite.ForwardingRule
 	var ipv4AddressToUse string
-	var ipv4AddressName string
+	var ipv4Holder *address.Holder
 	if !l4.enableDualStack || l4utils.NeedsIPv4(l4.Service) {
 		existingIPv4FR, err = l4.getOldIPv4ForwardingRule(existingBS)
 		if err != nil {
@@ -478,37 +480,23 @@ func (l4 *L4) EnsureInternalLoadBalancer(nodeNames []string, svc *corev1.Service
 			result.Error = fmt.Errorf("EnsureInternalLoadBalancer error: getOldIPv4ForwardingRule returned error: %w", err)
 			return result
 		}
+		var ipv4AddressName string
 		ipv4AddressToUse, ipv4AddressName, err = address.IPv4ToUse(l4.cloud, l4.recorder, l4.Service, existingIPv4FR, subnetworkURL)
 		if err != nil {
 			result.Error = fmt.Errorf("EnsureInternalLoadBalancer error: address.IPv4ToUse returned error: %w", err)
 			return result
 		}
-
-		if !l4.cloud.IsLegacyNetwork() {
-			l4.svcLogger.V(2).Info("EnsureInternalLoadBalancer, reserve existing IPv4 address before making any changes")
-			nm := types.NamespacedName{Namespace: l4.Service.Namespace, Name: l4.Service.Name}.String()
-			// ILB can be created only in Premium Tier
-			addrMgr := address.NewManager(l4.cloud, nm, l4.cloud.Region(), subnetworkURL, l4.GetFRName(), ipv4AddressName, ipv4AddressToUse, cloud.SchemeInternal, cloud.NetworkTierPremium, address.IPv4Version, l4.svcLogger)
-			ipv4AddressToUse, _, err = addrMgr.HoldAddress()
-			if err != nil {
-				result.Error = fmt.Errorf("EnsureInternalLoadBalancer error: addrMgr.HoldAddress() returned error %w", err)
-				return result
+		ipv4Holder = l4.newAddressHolder(l4.GetFRName(), ipv4AddressName, ipv4AddressToUse, subnetworkURL, address.IPv4Version)
+		defer func() {
+			if err := ipv4Holder.Release(); err != nil {
+				l4.svcLogger.Error(err, "EnsureInternalLoadBalancer: failed to release IPv4 address reservation, possibly causing an orphan")
 			}
-			l4.svcLogger.V(2).Info("EnsureInternalLoadBalancer: reserved IPv4 address", "ipv4AddressToUse", ipv4AddressToUse)
-			defer func() {
-				// Release the address that was reserved, in all cases. If the forwarding rule was successfully created,
-				// the ephemeral IP is not needed anymore. If it was not created, the address should be released to prevent leaks.
-				if err := addrMgr.ReleaseAddress(); err != nil {
-					l4.svcLogger.Error(err, "EnsureInternalLoadBalancer: failed to release IPv4 address reservation, possibly causing an orphan")
-				}
-			}()
-		}
+		}()
 	}
 
-	// Reserve existing IPv6 address before making any changes
 	var existingIPv6FR *composite.ForwardingRule
 	var ipv6AddrToUse string
-	var ipv6AddressName string
+	var ipv6Holder *address.Holder
 	if l4.enableDualStack && l4utils.NeedsIPv6(l4.Service) {
 		existingIPv6FR, err = l4.getOldIPv6ForwardingRule(existingBS)
 		if err != nil {
@@ -517,32 +505,18 @@ func (l4 *L4) EnsureInternalLoadBalancer(nodeNames []string, svc *corev1.Service
 			return result
 		}
 
+		var ipv6AddressName string
 		ipv6AddrToUse, ipv6AddressName, err = address.IPv6ToUse(l4.cloud, l4.Service, existingIPv6FR, subnetworkURL, l4.svcLogger)
 		if err != nil {
 			result.Error = fmt.Errorf("EnsureInternalLoadBalancer error: address.IPv6ToUse returned error: %w", err)
 			return result
 		}
-
-		l4.svcLogger.V(2).Info("EnsureInternalLoadBalancer, reserve existing IPv6 address before making any changes", "ipAddress", ipv6AddrToUse)
-
-		if !l4.cloud.IsLegacyNetwork() {
-			nm := types.NamespacedName{Namespace: l4.Service.Namespace, Name: l4.Service.Name}.String()
-			// ILB can be created only in Premium Tier
-			ipv6AddrMgr := address.NewManager(l4.cloud, nm, l4.cloud.Region(), subnetworkURL, l4.getIPv6FRName(), ipv6AddressName, ipv6AddrToUse, cloud.SchemeInternal, cloud.NetworkTierPremium, address.IPv6Version, l4.svcLogger)
-			ipv6AddrToUse, _, err = ipv6AddrMgr.HoldAddress()
-			if err != nil {
-				result.Error = fmt.Errorf("EnsureInternalLoadBalancer error: ipv6AddrMgr.HoldAddress() returned error %w", err)
-				return result
+		ipv6Holder = l4.newAddressHolder(l4.getIPv6FRName(), ipv6AddressName, ipv6AddrToUse, subnetworkURL, address.IPv6Version)
+		defer func() {
+			if err := ipv6Holder.Release(); err != nil {
+				l4.svcLogger.Error(err, "EnsureInternalLoadBalancer: failed to release IPv6 address reservation, possibly causing an orphan")
 			}
-			l4.svcLogger.V(2).Info("EnsureInternalLoadBalancer: reserved IPv6 address", "ipv6AddressToUse", ipv6AddrToUse)
-			defer func() {
-				// Release the address that was reserved, in all cases. If the forwarding rule was successfully created,
-				// the ephemeral IP is not needed anymore. If it was not created, the address should be released to prevent leaks.
-				if err := ipv6AddrMgr.ReleaseAddress(); err != nil {
-					l4.svcLogger.Error(err, "EnsureInternalLoadBalancer: failed to release IPv6 address reservation, possibly causing an orphan")
-				}
-			}()
-		}
+		}()
 	}
 
 	servicePorts := l4.Service.Spec.Ports
@@ -555,6 +529,21 @@ func (l4 *L4) EnsureInternalLoadBalancer(nodeNames []string, svc *corev1.Service
 	// otherwise, on updating backend service, google cloud api will return error
 	if existingBS != nil && existingBS.Protocol != backendProtocol {
 		l4.svcLogger.Info("Protocol changed for service", "existingProtocol", existingBS.Protocol, "newProtocol", backendProtocol)
+		// The forwarding rules are re-created later in the sync: hold their IPs before deleting either.
+		if existingIPv4FR != nil {
+			if _, err := ipv4Holder.Hold(); err != nil {
+				result.GCEResourceInError = annotations.ForwardingRuleResource
+				result.Error = err
+				return result
+			}
+		}
+		if l4.enableDualStack && existingIPv6FR != nil {
+			if _, err := ipv6Holder.Hold(); err != nil {
+				result.GCEResourceInError = annotations.ForwardingRuleIPv6Resource
+				result.Error = err
+				return result
+			}
+		}
 		if existingIPv4FR != nil {
 			// Delete ipv4 forwarding rule if it exists
 			err = l4.forwardingRules.Delete(existingIPv4FR.Name)
@@ -631,9 +620,9 @@ func (l4 *L4) EnsureInternalLoadBalancer(nodeNames []string, svc *corev1.Service
 	}
 
 	if l4.enableDualStack {
-		l4.ensureDualStackResources(result, nodeNames, options, bs, existingIPv4FR, existingIPv6FR, subnetworkURL, ipv4AddressToUse, ipv6AddrToUse)
+		l4.ensureDualStackResources(result, nodeNames, options, bs, existingIPv4FR, existingIPv6FR, subnetworkURL, ipv4AddressToUse, ipv6AddrToUse, ipv4Holder, ipv6Holder)
 	} else {
-		l4.ensureIPv4Resources(result, nodeNames, options, bs, existingIPv4FR, subnetworkURL, ipv4AddressToUse)
+		l4.ensureIPv4Resources(result, nodeNames, options, bs, existingIPv4FR, subnetworkURL, ipv4AddressToUse, ipv4Holder)
 	}
 
 	if result.Error != nil {
@@ -653,6 +642,26 @@ func (l4 *L4) EnsureInternalLoadBalancer(nodeNames []string, svc *corev1.Service
 	result.MetricsState.Status = metrics.StatusSuccess
 	result.MetricsState.FirstSyncErrorTime = nil
 	return result
+}
+
+// newAddressHolder returns the Holder that reserves ip (as returned by IPv4ToUse or
+// IPv6ToUse) for the forwarding rule frName, with an address of that name unless the
+// user reserved addressName. ILB addresses are always Premium Tier. Addresses can't be
+// reserved in legacy networks, where Hold returns ip without reserving it.
+func (l4 *L4) newAddressHolder(frName, addressName, ip, subnetworkURL string, ipVersion address.IPVersion) *address.Holder {
+	return address.NewHolder(func() (address.HoldResult, error) {
+		if l4.cloud.IsLegacyNetwork() {
+			return address.HoldResult{IP: ip}, nil
+		}
+		nm := types.NamespacedName{Namespace: l4.Service.Namespace, Name: l4.Service.Name}.String()
+		addrMgr := address.NewManager(l4.cloud, nm, l4.cloud.Region(), subnetworkURL, frName, addressName, ip, cloud.SchemeInternal, cloud.NetworkTierPremium, ipVersion, l4.svcLogger)
+		heldIP, managed, err := addrMgr.HoldAddress()
+		if err != nil {
+			return address.HoldResult{}, fmt.Errorf("reserve address of forwarding rule %s: %w", frName, err)
+		}
+		l4.svcLogger.V(2).Info("EnsureInternalLoadBalancer: reserved address", "ipVersion", ipVersion, "ip", heldIP)
+		return address.HoldResult{IP: heldIP, Managed: managed, Release: addrMgr.ReleaseAddress}, nil
+	})
 }
 
 func (l4 *L4) requireZonalAffinity(svc *corev1.Service) bool {
@@ -709,14 +718,14 @@ func (l4 *L4) provideIPv4HealthChecks(nodeNames []string, result *L4ILBSyncResul
 	return hcResult.HCLink
 }
 
-func (l4 *L4) ensureDualStackResources(result *L4ILBSyncResult, nodeNames []string, options gce.ILBOptions, bs *composite.BackendService, existingIPv4FwdRule, existingIPv6FwdRule *composite.ForwardingRule, subnetworkURL, ipv4AddressToUse, ipv6AddressToUse string) {
+func (l4 *L4) ensureDualStackResources(result *L4ILBSyncResult, nodeNames []string, options gce.ILBOptions, bs *composite.BackendService, existingIPv4FwdRule, existingIPv6FwdRule *composite.ForwardingRule, subnetworkURL, ipv4AddressToUse, ipv6AddressToUse string, ipv4Holder, ipv6Holder *address.Holder) {
 	if l4utils.NeedsIPv4(l4.Service) {
-		l4.ensureIPv4Resources(result, nodeNames, options, bs, existingIPv4FwdRule, subnetworkURL, ipv4AddressToUse)
+		l4.ensureIPv4Resources(result, nodeNames, options, bs, existingIPv4FwdRule, subnetworkURL, ipv4AddressToUse, ipv4Holder)
 	} else {
 		l4.deleteIPv4ResourcesOnSync(result)
 	}
 	if l4utils.NeedsIPv6(l4.Service) {
-		l4.ensureIPv6Resources(result, nodeNames, options, bs.SelfLink, existingIPv6FwdRule, subnetworkURL, ipv6AddressToUse)
+		l4.ensureIPv6Resources(result, nodeNames, options, bs.SelfLink, existingIPv6FwdRule, subnetworkURL, ipv6AddressToUse, ipv6Holder)
 	} else {
 		l4.deleteIPv6ResourcesOnSync(result)
 	}
@@ -725,8 +734,8 @@ func (l4 *L4) ensureDualStackResources(result *L4ILBSyncResult, nodeNames []stri
 // ensureIPv4Resources creates resources specific to IPv4 L4 Load Balancers:
 // - IPv4 Forwarding Rule
 // - IPv4 Firewall
-func (l4 *L4) ensureIPv4Resources(result *L4ILBSyncResult, nodeNames []string, options gce.ILBOptions, bs *composite.BackendService, existingFR *composite.ForwardingRule, subnetworkURL, ipToUse string) {
-	fr, fwdRuleSyncStatus, err := l4.ensureIPv4ForwardingRule(bs.SelfLink, options, existingFR, subnetworkURL, ipToUse)
+func (l4 *L4) ensureIPv4Resources(result *L4ILBSyncResult, nodeNames []string, options gce.ILBOptions, bs *composite.BackendService, existingFR *composite.ForwardingRule, subnetworkURL, ipToUse string, holder *address.Holder) {
+	fr, fwdRuleSyncStatus, err := l4.ensureIPv4ForwardingRule(bs.SelfLink, options, existingFR, subnetworkURL, ipToUse, holder)
 	result.ResourceUpdates.SetForwardingRule(fwdRuleSyncStatus)
 	if err != nil {
 		l4.svcLogger.Error(err, "ensureIPv4Resources: Failed to ensure forwarding rule for L4 ILB Service")
