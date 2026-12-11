@@ -96,7 +96,12 @@ github.com/ClickHouse/clickhouse-go-linter/passes/chrowserr
 github.com/Djarvur/go-err113
 # github.com/GoogleCloudPlatform/gke-enterprise-mt v1.37.13
 ## explicit; go 1.26.0
+github.com/GoogleCloudPlatform/gke-enterprise-mt/pkg/apis/providerconfig/v1
+github.com/GoogleCloudPlatform/gke-enterprise-mt/pkg/framework
+github.com/GoogleCloudPlatform/gke-enterprise-mt/pkg/framework/mtcontext
+github.com/GoogleCloudPlatform/gke-enterprise-mt/pkg/framework/taskqueue
 github.com/GoogleCloudPlatform/gke-enterprise-mt/pkg/mtmetrics
+github.com/GoogleCloudPlatform/gke-enterprise-mt/pkg/providerconfigcr
 # github.com/GoogleCloudPlatform/gke-networking-api v0.2.11
 ## explicit; go 1.25.0
 github.com/GoogleCloudPlatform/gke-networking-api/apis/gcpfirewall/v1
@@ -1998,6 +2003,9 @@ k8s.io/client-go/applyconfigurations/storagemigration/v1beta1
 k8s.io/client-go/discovery
 k8s.io/client-go/discovery/fake
 k8s.io/client-go/dynamic
+k8s.io/client-go/dynamic/dynamicinformer
+k8s.io/client-go/dynamic/dynamiclister
+k8s.io/client-go/dynamic/fake
 k8s.io/client-go/features
 k8s.io/client-go/gentype
 k8s.io/client-go/informers

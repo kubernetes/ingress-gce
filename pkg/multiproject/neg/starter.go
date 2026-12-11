@@ -3,8 +3,11 @@ package neg
 import (
 	"fmt"
 
+	framework "github.com/GoogleCloudPlatform/gke-enterprise-mt/pkg/framework"
 	networkclient "github.com/GoogleCloudPlatform/gke-networking-api/client/network/clientset/versioned"
 	nodetopologyclient "github.com/GoogleCloudPlatform/gke-networking-api/client/nodetopology/clientset/versioned"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	providerconfig "k8s.io/ingress-gce/pkg/apis/providerconfig/v1"
@@ -17,8 +20,9 @@ import (
 	"k8s.io/klog/v2"
 )
 
-// NEGControllerStarter implements framework.ControllerStarter for NEG controllers.
+// NEGControllerStarter starts a NEG controller for a ProviderConfig.
 // It encapsulates all NEG-specific dependencies and startup logic.
+// Use FrameworkStarter to plug it into the gke-enterprise-mt framework.
 type NEGControllerStarter struct {
 	informers           *multiprojectinformers.InformerSet
 	kubeClient          kubernetes.Interface
@@ -71,8 +75,8 @@ func NewNEGControllerStarter(
 	}
 }
 
-// StartController implements framework.ControllerStarter.
-// It creates a GCE client for the ProviderConfig and starts the NEG controller.
+// StartController creates a GCE client for the ProviderConfig and starts the
+// NEG controller.
 func (s *NEGControllerStarter) StartController(pc *providerconfig.ProviderConfig) (chan<- struct{}, error) {
 	logger := s.logger.WithValues("providerConfigId", pc.Name)
 
@@ -105,4 +109,37 @@ func (s *NEGControllerStarter) StartController(pc *providerconfig.ProviderConfig
 	}
 
 	return negControllerStopCh, nil
+}
+
+// FrameworkStarter adapts NEGControllerStarter to the gke-enterprise-mt
+// framework.ControllerStarter interface, which passes ProviderConfigs as
+// unstructured objects.
+type FrameworkStarter struct {
+	starter *NEGControllerStarter
+}
+
+var _ framework.ControllerStarter = (*FrameworkStarter)(nil)
+
+// NewFrameworkStarter returns a framework.ControllerStarter that starts NEG
+// controllers through starter.
+func NewFrameworkStarter(starter *NEGControllerStarter) *FrameworkStarter {
+	return &FrameworkStarter{starter: starter}
+}
+
+// StartController converts the unstructured ProviderConfig to the typed
+// ProviderConfig and starts the NEG controller for it.
+func (f *FrameworkStarter) StartController(u *unstructured.Unstructured) (chan<- struct{}, error) {
+	pc, err := providerConfigFromUnstructured(u)
+	if err != nil {
+		return nil, err
+	}
+	return f.starter.StartController(pc)
+}
+
+func providerConfigFromUnstructured(u *unstructured.Unstructured) (*providerconfig.ProviderConfig, error) {
+	pc := &providerconfig.ProviderConfig{}
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, pc); err != nil {
+		return nil, fmt.Errorf("failed to convert ProviderConfig %q: %w", u.GetName(), err)
+	}
+	return pc, nil
 }
