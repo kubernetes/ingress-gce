@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/GoogleCloudPlatform/k8s-cloud-provider/pkg/cloud"
 	"gopkg.in/ini.v1"
 	cloudgce "k8s.io/cloud-provider-gcp/providers/gce"
 	"k8s.io/ingress-gce/cmd/glbc/app"
@@ -104,16 +105,17 @@ func generateConfigForProviderConfig(defaultConfigContent string, providerConfig
 	}
 	globalSection.Key(tokenBodyKey).SetValue(newTokenBody)
 
-	// Update NetworkName and SubnetworkName
-	networkNameKey := "network-name"
-	// Network name is the last part of the network path
-	// e.g. projects/my-project/global/networks/my-network -> my-network
-	networkParts := strings.Split(providerConfig.Spec.NetworkConfig.Network, "/")
-	networkName := providerConfig.Spec.NetworkConfig.Network
-	if len(networkParts) > 1 {
-		networkName = networkParts[len(networkParts)-1]
+	// Update NetworkName and NetworkProjectID
+	networkProjectID, networkName, err := parseNetwork(providerConfig.Spec.NetworkConfig.Network, providerConfig.Spec.ProjectID)
+	if err != nil {
+		return "", fmt.Errorf("failed to parse network: %w", err)
 	}
-	globalSection.Key(networkNameKey).SetValue(sanitizeINIValue(networkName))
+	globalSection.Key("network-name").SetValue(sanitizeINIValue(networkName))
+	// Always set network-project-id explicitly, so that tenants never inherit
+	// the network project of the supervisor cluster (e.g. when the supervisor
+	// cluster itself uses Shared VPC). For Shared VPC tenants this is the host
+	// project, otherwise it is the tenant project.
+	globalSection.Key("network-project-id").SetValue(sanitizeINIValue(networkProjectID))
 
 	subnetworkNameKey := "subnetwork-name"
 	// Subnetwork name is the last part of the subnetwork path
@@ -133,6 +135,33 @@ func generateConfigForProviderConfig(defaultConfigContent string, providerConfig
 	}
 
 	return modifiedConfigContent.String(), nil
+}
+
+// parseNetwork returns the network project ID and network name for the given
+// ProviderConfig network.
+//
+// network can be either a bare network name (e.g. "my-network"), in which case
+// the network is assumed to live in the tenant project (tenantProjectID), or a
+// (partial or full) resource URL containing the project segment, e.g.:
+//   - projects/host-project/global/networks/my-network
+//   - https://www.googleapis.com/compute/v1/projects/host-project/global/networks/my-network
+//
+// For Shared VPC tenants the project segment is the Shared VPC host project.
+func parseNetwork(network, tenantProjectID string) (projectID, name string, err error) {
+	if !strings.Contains(network, "/") {
+		return tenantProjectID, network, nil
+	}
+	resourceID, err := cloud.ParseResourceURL(network)
+	if err != nil {
+		return "", "", err
+	}
+	if resourceID.Resource != "networks" || resourceID.Key == nil || resourceID.Key.Name == "" {
+		return "", "", fmt.Errorf("%q is not a valid network resource URL", network)
+	}
+	if resourceID.ProjectID == "" {
+		return "", "", fmt.Errorf("network resource URL %q does not contain a project", network)
+	}
+	return resourceID.ProjectID, resourceID.Key.Name, nil
 }
 
 func tokenURLForProviderConfig(existingTokenURL string, providerConfig *v1.ProviderConfig) (string, error) {
