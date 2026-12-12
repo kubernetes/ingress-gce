@@ -151,6 +151,7 @@ token-url = https://gkeauth.googleapis.com/v1/projects/654321/locations/us-centr
 token-body = {"clusterId":"example-cluster","projectNumber":654321}
 network-name = providerconfig-network-url
 subnetwork-name = providerconfig-subnetwork-url
+network-project-id = providerconfig-project-id
 `,
 			expectError: false,
 		},
@@ -185,6 +186,7 @@ token-url = https://gkeauth.googleapis.com/v1/projects/12345/locations/us-centra
 token-body = {"clusterId":"example-cluster","projectNumber":12345}
 network-name = providerconfig-network-url
 subnetwork-name = providerconfig-subnetwork-url
+network-project-id = default-project-id
 `,
 			expectError: false,
 		},
@@ -222,6 +224,7 @@ token-url = https://staging-gkeauth.googleapis.com/v60/projects/654321/locations
 token-body = {"clusterId":"example-cluster","projectNumber":654321}
 network-name = providerconfig-network-url
 subnetwork-name = providerconfig-subnetwork-url
+network-project-id = providerconfig-project-id
 `,
 			expectError: false,
 		},
@@ -260,6 +263,7 @@ token-url = https://gkeauth.googleapis.com/v1/projects/654321/locations/us-centr
 token-body = {"clusterId":"example-cluster","projectNumber":654321}
 network-name = providerconfig-network-name
 subnetwork-name = providerconfig-subnetwork-name
+network-project-id = providerconfig-project-id
 `,
 			expectError: false,
 		},
@@ -301,6 +305,7 @@ token-body = {"clusterId":"example-cluster","projectNumber":654321}
 network-name = providerconfig-network-url
 subnetwork-name = providerconfig-subnetwork-url
 other-field = other-value
+network-project-id = providerconfig-project-id
 `,
 			expectError: false,
 		},
@@ -350,6 +355,7 @@ node-tags = example-cluster-0e4cae0a-node
 multizone = true
 regional = true
 alpha-features = ILBSubsets
+network-project-id = providerconfig-project-id
 `,
 			expectError: false,
 		},
@@ -392,8 +398,161 @@ network-name = providerconfig-network-url
 subnetwork-name = providerconfig-subnetwork-url
 alpha-features = ILBSubsets
 alpha-features = ILBCustomSubnet
+network-project-id = providerconfig-project-id
 `,
 			expectError: false,
+		},
+		{
+			name: "Shared VPC tenant on non Shared VPC supervisor sets network-project-id to host project",
+			defaultConfigContent: `
+[global]
+project-id = default-project-id
+token-url = https://gkeauth.googleapis.com/v1/projects/12345/locations/us-central1/clusters/example-cluster:generateToken
+token-body = {"projectNumber":12345,"clusterId":"example-cluster"}
+network-name = default-network
+subnetwork-name = default-subnetwork
+`,
+			providerConfig: sharedVPCTestProviderConfig(
+				"projects/host-project-id/global/networks/shared-network",
+				"projects/host-project-id/regions/us-central1/subnetworks/shared-subnetwork",
+			),
+			expectedConfig: `[global]
+project-id = providerconfig-project-id
+token-url = https://gkeauth.googleapis.com/v1/projects/654321/locations/us-central1/tenants/example-provider-config:generateTenantToken
+token-body = {"clusterId":"example-cluster","projectNumber":654321}
+network-name = shared-network
+subnetwork-name = shared-subnetwork
+network-project-id = host-project-id
+`,
+			expectError: false,
+		},
+		{
+			name: "Shared VPC tenant with full network URL sets network-project-id to host project",
+			defaultConfigContent: `
+[global]
+project-id = default-project-id
+token-url = https://gkeauth.googleapis.com/v1/projects/12345/locations/us-central1/clusters/example-cluster:generateToken
+token-body = {"projectNumber":12345,"clusterId":"example-cluster"}
+network-name = default-network
+subnetwork-name = default-subnetwork
+`,
+			providerConfig: sharedVPCTestProviderConfig(
+				"https://www.googleapis.com/compute/v1/projects/host-project-id/global/networks/shared-network",
+				"https://www.googleapis.com/compute/v1/projects/host-project-id/regions/us-central1/subnetworks/shared-subnetwork",
+			),
+			expectedConfig: `[global]
+project-id = providerconfig-project-id
+token-url = https://gkeauth.googleapis.com/v1/projects/654321/locations/us-central1/tenants/example-provider-config:generateTenantToken
+token-body = {"clusterId":"example-cluster","projectNumber":654321}
+network-name = shared-network
+subnetwork-name = shared-subnetwork
+network-project-id = host-project-id
+`,
+			expectError: false,
+		},
+		{
+			name: "Shared VPC tenant on Shared VPC supervisor overrides supervisor network-project-id",
+			defaultConfigContent: `
+[global]
+project-id = default-project-id
+network-project-id = supervisor-host-project-id
+token-url = https://gkeauth.googleapis.com/v1/projects/12345/locations/us-central1/clusters/example-cluster:generateToken
+token-body = {"projectNumber":12345,"clusterId":"example-cluster"}
+network-name = default-network
+subnetwork-name = default-subnetwork
+`,
+			providerConfig: sharedVPCTestProviderConfig(
+				"projects/host-project-id/global/networks/shared-network",
+				"projects/host-project-id/regions/us-central1/subnetworks/shared-subnetwork",
+			),
+			expectedConfig: `[global]
+project-id = providerconfig-project-id
+network-project-id = host-project-id
+token-url = https://gkeauth.googleapis.com/v1/projects/654321/locations/us-central1/tenants/example-provider-config:generateTenantToken
+token-body = {"clusterId":"example-cluster","projectNumber":654321}
+network-name = shared-network
+subnetwork-name = shared-subnetwork
+`,
+			expectError: false,
+		},
+		{
+			name: "Same-project tenant on Shared VPC supervisor does not inherit supervisor network-project-id",
+			defaultConfigContent: `
+[global]
+project-id = default-project-id
+network-project-id = supervisor-host-project-id
+token-url = https://gkeauth.googleapis.com/v1/projects/12345/locations/us-central1/clusters/example-cluster:generateToken
+token-body = {"projectNumber":12345,"clusterId":"example-cluster"}
+network-name = default-network
+subnetwork-name = default-subnetwork
+`,
+			providerConfig: sharedVPCTestProviderConfig(
+				"projects/providerconfig-project-id/global/networks/tenant-network",
+				"projects/providerconfig-project-id/regions/us-central1/subnetworks/tenant-subnetwork",
+			),
+			expectedConfig: `[global]
+project-id = providerconfig-project-id
+network-project-id = providerconfig-project-id
+token-url = https://gkeauth.googleapis.com/v1/projects/654321/locations/us-central1/tenants/example-provider-config:generateTenantToken
+token-body = {"clusterId":"example-cluster","projectNumber":654321}
+network-name = tenant-network
+subnetwork-name = tenant-subnetwork
+`,
+			expectError: false,
+		},
+		{
+			name: "Bare network name on Shared VPC supervisor uses tenant project",
+			defaultConfigContent: `
+[global]
+project-id = default-project-id
+network-project-id = supervisor-host-project-id
+token-url = https://gkeauth.googleapis.com/v1/projects/12345/locations/us-central1/clusters/example-cluster:generateToken
+token-body = {"projectNumber":12345,"clusterId":"example-cluster"}
+network-name = default-network
+subnetwork-name = default-subnetwork
+`,
+			providerConfig: sharedVPCTestProviderConfig("tenant-network", "tenant-subnetwork"),
+			expectedConfig: `[global]
+project-id = providerconfig-project-id
+network-project-id = providerconfig-project-id
+token-url = https://gkeauth.googleapis.com/v1/projects/654321/locations/us-central1/tenants/example-provider-config:generateTenantToken
+token-body = {"clusterId":"example-cluster","projectNumber":654321}
+network-name = tenant-network
+subnetwork-name = tenant-subnetwork
+`,
+			expectError: false,
+		},
+		{
+			name: "Invalid network URL returns error",
+			defaultConfigContent: `
+[global]
+project-id = default-project-id
+token-url = https://gkeauth.googleapis.com/v1/projects/12345/locations/us-central1/clusters/example-cluster:generateToken
+token-body = {"projectNumber":12345,"clusterId":"example-cluster"}
+network-name = default-network
+subnetwork-name = default-subnetwork
+`,
+			providerConfig: sharedVPCTestProviderConfig(
+				"projects/host-project-id/global/networks/shared-network/extra/parts",
+				"projects/host-project-id/regions/us-central1/subnetworks/shared-subnetwork",
+			),
+			expectError: true,
+		},
+		{
+			name: "Network URL without project returns error",
+			defaultConfigContent: `
+[global]
+project-id = default-project-id
+token-url = https://gkeauth.googleapis.com/v1/projects/12345/locations/us-central1/clusters/example-cluster:generateToken
+token-body = {"projectNumber":12345,"clusterId":"example-cluster"}
+network-name = default-network
+subnetwork-name = default-subnetwork
+`,
+			providerConfig: sharedVPCTestProviderConfig(
+				"global/networks/shared-network",
+				"projects/host-project-id/regions/us-central1/subnetworks/shared-subnetwork",
+			),
+			expectError: true,
 		},
 		{
 			name: "Error updating TokenBody due to invalid JSON",
@@ -547,6 +706,119 @@ func TestSanitizeINIValue(t *testing.T) {
 			result := sanitizeINIValue(tc.input)
 			if result != tc.expected {
 				t.Errorf("Expected %q, got %q", tc.expected, result)
+			}
+		})
+	}
+}
+
+// sharedVPCTestProviderConfig returns a ProviderConfig owned by a tenant in
+// project "providerconfig-project-id" using the given network and subnetwork.
+func sharedVPCTestProviderConfig(network, subnetwork string) *v1.ProviderConfig {
+	return &v1.ProviderConfig{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "example-provider-config",
+			Labels: map[string]string{
+				flags.F.MultiProjectOwnerLabelKey: "example-owner",
+			},
+		},
+		Spec: v1.ProviderConfigSpec{
+			ProjectID:     "providerconfig-project-id",
+			ProjectNumber: 654321,
+			NetworkConfig: v1.ProviderNetworkConfig{
+				Network: network,
+				SubnetInfo: v1.ProviderConfigSubnetInfo{
+					Subnetwork: subnetwork,
+				},
+			},
+		},
+	}
+}
+
+func TestParseNetwork(t *testing.T) {
+	const tenantProjectID = "tenant-project-id"
+	testCases := []struct {
+		name              string
+		network           string
+		expectedProjectID string
+		expectedName      string
+		expectError       bool
+	}{
+		{
+			name:              "Shared VPC partial URL",
+			network:           "projects/host-project-id/global/networks/shared-network",
+			expectedProjectID: "host-project-id",
+			expectedName:      "shared-network",
+		},
+		{
+			name:              "Shared VPC full URL",
+			network:           "https://www.googleapis.com/compute/v1/projects/host-project-id/global/networks/shared-network",
+			expectedProjectID: "host-project-id",
+			expectedName:      "shared-network",
+		},
+		{
+			name:              "Same-project partial URL",
+			network:           "projects/tenant-project-id/global/networks/tenant-network",
+			expectedProjectID: tenantProjectID,
+			expectedName:      "tenant-network",
+		},
+		{
+			name:              "Bare network name falls back to tenant project",
+			network:           "tenant-network",
+			expectedProjectID: tenantProjectID,
+			expectedName:      "tenant-network",
+		},
+		{
+			name:              "Empty network falls back to tenant project",
+			network:           "",
+			expectedProjectID: tenantProjectID,
+			expectedName:      "",
+		},
+		{
+			name:        "Invalid URL with too many segments",
+			network:     "projects/host-project-id/global/networks/shared-network/extra/parts",
+			expectError: true,
+		},
+		{
+			name:        "Invalid URL",
+			network:     "not/a/valid/url",
+			expectError: true,
+		},
+		{
+			name:        "URL without project",
+			network:     "global/networks/shared-network",
+			expectError: true,
+		},
+		{
+			name:        "URL with empty project",
+			network:     "projects//global/networks/shared-network",
+			expectError: true,
+		},
+		{
+			name:        "URL of a non-network resource",
+			network:     "projects/host-project-id/regions/us-central1/subnetworks/shared-subnetwork",
+			expectError: true,
+		},
+		{
+			name:        "Project-only URL",
+			network:     "projects/host-project-id",
+			expectError: true,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			projectID, name, err := parseNetwork(tc.network, tenantProjectID)
+			if tc.expectError {
+				if err == nil {
+					t.Errorf("parseNetwork(%q) = (%q, %q, nil), want error", tc.network, projectID, name)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parseNetwork(%q) returned unexpected error: %v", tc.network, err)
+			}
+			if projectID != tc.expectedProjectID || name != tc.expectedName {
+				t.Errorf("parseNetwork(%q) = (%q, %q), want (%q, %q)", tc.network, projectID, name, tc.expectedProjectID, tc.expectedName)
 			}
 		})
 	}
