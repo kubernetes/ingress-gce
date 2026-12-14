@@ -67,7 +67,8 @@ func (c *Controller) syncLoadBalancer(svc *v1.Service, svcLogger klog.Logger) (s
 	if svc.Spec.ExternalTrafficPolicy != v1.ServiceExternalTrafficPolicyLocal {
 		return nil, c.clearUnsupportedExternalTrafficPolicy(svc, svcLogger)
 	}
-	refs, parseErrs := parseFRRefs(svc.Annotations[annotations.CustomForwardingRuleKey], c.ctx.Cloud.Region(), svcLogger)
+
+	refs, parseErrs := parseFRRefs(svc.Annotations[annotations.CustomForwardingRuleKey], c.ctx.Cloud.ProjectID(), c.ctx.Cloud.Region(), svcLogger)
 	if len(refs) == 0 && len(parseErrs) == 0 {
 		return nil, c.clearNoForwardingRuleRef(svc, svcLogger)
 	}

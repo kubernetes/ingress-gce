@@ -952,7 +952,7 @@ func (c *Controller) mergeStandaloneNEGsPortInfo(service *apiv1.Service, name ty
 // mergeVmIpNEGsPortInfo merges the PortInfo for ILB, multinet NetLB and NetLB V3 (variant with NEG default) services using GCE_VM_IP NEGs into portInfoMap
 func (c *Controller) mergeVmIpNEGsPortInfo(service *apiv1.Service, name types.NamespacedName, portInfoMap negtypes.PortInfoMap, negUsage *metricscollector.NegServiceState, networkInfo *network.NetworkInfo) error {
 	wantsILB, _ := l4annotations.WantsL4ILB(service)
-	wantsStandaloneNEGLB := flags.F.EnableL4StandaloneNEGs && l4annotations.HasLoadBalancerClass(service, l4annotations.StandalonePassthroughNegLoadBalancerClass)
+	wantsStandaloneNEGLB := flags.F.EnableL4StandaloneNEGs && l4annotations.WantsL4StandaloneNEG(service)
 	needsNEGForILB := c.runL4ForILB && wantsILB
 	needsNEGForNetLB := c.netLBServiceNeedsNEG(service, networkInfo)
 	if !needsNEGForILB && !needsNEGForNetLB && !wantsStandaloneNEGLB {
@@ -1149,7 +1149,7 @@ func (c *Controller) syncNegStatusAnnotation(namespace, name string, portMap neg
 		zones = sets.NewString(zones...).Insert(preprovisioningZones...).List()
 	}
 
-	if flags.F.EnableL4StandaloneNEGs && flags.F.EnableL4StandaloneNEGPreprovisioning && l4annotations.HasLoadBalancerClass(service, l4annotations.StandalonePassthroughNegLoadBalancerClass) {
+	if flags.F.EnableL4StandaloneNEGs && flags.F.EnableL4StandaloneNEGPreprovisioning && l4annotations.WantsL4StandaloneNEG(service) {
 		preprovisioningZones, preprovErr := l4annotations.GetStandaloneNEGPreprovisioningZones(service, c.cloud)
 		if preprovErr != nil {
 			msg := "Ignore zone pre-provisioning annotation"

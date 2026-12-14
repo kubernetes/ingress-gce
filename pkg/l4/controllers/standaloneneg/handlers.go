@@ -46,7 +46,7 @@ func (c *Controller) onServiceAdd(obj any) {
 	if !ok {
 		return
 	}
-	if wantsStandaloneNEGLB(svc) {
+	if annotations.WantsL4StandaloneNEG(svc) {
 		c.enqueue(svc)
 	}
 }
@@ -59,7 +59,7 @@ func (c *Controller) onServiceUpdate(old, cur any) {
 	// Services that stopped using the Standalone NEG LB are enqueued as well,
 	// so that their status is cleared.
 	oldSvc, okOld := old.(*v1.Service)
-	if okOld && wantsStandaloneNEGLB(oldSvc) || wantsStandaloneNEGLB(curSvc) {
+	if okOld && annotations.WantsL4StandaloneNEG(oldSvc) || annotations.WantsL4StandaloneNEG(curSvc) {
 		c.enqueue(curSvc)
 	}
 }
@@ -78,21 +78,9 @@ func (c *Controller) onServiceDelete(obj any) {
 			return
 		}
 	}
-	if wantsStandaloneNEGLB(svc) {
+	if annotations.WantsL4StandaloneNEG(svc) {
 		c.enqueue(svc)
 	}
-}
-
-// wantsStandaloneNEGLB checks if the service is a LoadBalancer service using
-// the Standalone NEG load balancer class.
-func wantsStandaloneNEGLB(svc *v1.Service) bool {
-	if svc == nil {
-		return false
-	}
-	if svc.Spec.Type != v1.ServiceTypeLoadBalancer {
-		return false
-	}
-	return svc.Spec.LoadBalancerClass != nil && *svc.Spec.LoadBalancerClass == annotations.StandalonePassthroughNegLoadBalancerClass
 }
 
 func (c *Controller) enqueue(svc *v1.Service) {
@@ -180,7 +168,7 @@ func (c *Controller) enqueueSvcNegOwner(svcNeg *negv1beta1.ServiceNetworkEndpoin
 	if !ok || svc.UID != owner.UID {
 		return
 	}
-	if wantsStandaloneNEGLB(svc) {
+	if annotations.WantsL4StandaloneNEG(svc) {
 		c.enqueue(svc)
 	}
 }
