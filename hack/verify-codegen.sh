@@ -38,11 +38,19 @@ cd "${_tmp}"
 # Update generated code inside the temporary worktree rather than any host GOPATH checkout.
 GOMODCACHE="$(go env GOMODCACHE)" GOPATH="${_gopath}" hack/update-codegen.sh
 
-# Test for diffs
-diffs=$(git status --porcelain | wc -l)
-if [[ ${diffs} -gt 0 ]]; then
-  git status >&2
-  git diff >&2
+# Test for diffs, ignoring copyright year-only changes in generated headers
+COPYRIGHT_YEAR_REGEX='^Copyright [0-9]{4} The Kubernetes Authors\.$'
+diff_output=$(git diff -I"${COPYRIGHT_YEAR_REGEX}")
+untracked_files=$(git ls-files --others --exclude-standard)
+if [[ -n "${diff_output}" || -n "${untracked_files}" ]]; then
+  if [[ -n "${untracked_files}" ]]; then
+    echo "Untracked generated files:" >&2
+    echo "${untracked_files}" >&2
+  fi
+  if [[ -n "${diff_output}" ]]; then
+    git diff --name-status -I"${COPYRIGHT_YEAR_REGEX}" >&2
+    echo "${diff_output}" >&2
+  fi
   echo "Generated files need to be updated" >&2
   echo "Please run 'hack/update-codegen.sh'" >&2
   exit 1
