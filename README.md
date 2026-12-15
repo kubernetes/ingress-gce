@@ -2,6 +2,8 @@
 
 For K8s 1.33 use branch release-1.36 or later for other K8s versions.
 
+test PR rejection
+
 # GLBC
 
 [![GitHub release](https://img.shields.io/github/release/kubernetes/ingress-gce.svg)](https://github.com/kubernetes/ingress-gce/releases)
