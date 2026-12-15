@@ -18,6 +18,7 @@ package neg
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -754,7 +755,9 @@ func (c *Controller) processNextServiceWorkItem() bool {
 	defer c.serviceQueue.Done(key)
 	err := c.processService(key.(string))
 	c.handleErr(err, key)
-	c.negMetrics.PublishNegControllerErrorCountMetrics(err, false)
+	if !isOnlyGCInProgressErr(err) {
+		c.negMetrics.PublishNegControllerErrorCountMetrics(err, false)
+	}
 	return true
 }
 
@@ -1234,6 +1237,12 @@ func (c *Controller) handleErr(err error, key interface{}) {
 		return
 	}
 
+	if isOnlyGCInProgressErr(err) {
+		c.logger.V(2).Info("Requeuing service while NEG GC is in progress", "service", key, "err", err)
+		c.serviceQueue.AddRateLimited(key)
+		return
+	}
+
 	msg := fmt.Sprintf("error processing service %q: %v", key, err)
 	c.logger.Error(nil, msg)
 	if service, exists, err := c.serviceLister.GetByKey(key.(string)); err != nil {
@@ -1243,6 +1252,13 @@ func (c *Controller) handleErr(err error, key interface{}) {
 		c.recorder.Event(service.(*apiv1.Service), apiv1.EventTypeWarning, "ProcessServiceFailed", msg)
 	}
 	c.serviceQueue.AddRateLimited(key)
+}
+
+// isOnlyGCInProgressErr reports whether err consists solely of errNegGCInProgress.
+func isOnlyGCInProgressErr(err error) bool {
+	return err != nil && utilerrors.FilterOut(err, func(e error) bool {
+		return errors.Is(e, errNegGCInProgress)
+	}) == nil
 }
 
 func (c *Controller) handleNEGBindingErr(err error, key interface{}) {

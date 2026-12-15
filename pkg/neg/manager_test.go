@@ -18,6 +18,7 @@ package neg
 
 import (
 	context2 "context"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -2001,15 +2002,16 @@ func TestL4SyncerUpdates(t *testing.T) {
 }
 
 type fakeSyncer struct {
-	isStopped bool
-	syncFunc  func() bool
+	isStopped      bool
+	isShuttingDown bool
+	syncFunc       func() bool
 }
 
 func (s *fakeSyncer) Start() error         { return nil }
 func (s *fakeSyncer) Stop()                {}
 func (s *fakeSyncer) Sync() bool           { return s.syncFunc() }
 func (s *fakeSyncer) IsStopped() bool      { return s.isStopped }
-func (s *fakeSyncer) IsShuttingDown() bool { return false }
+func (s *fakeSyncer) IsShuttingDown() bool { return s.isShuttingDown }
 
 // getNegObjectRefs generates the NegObjectReference list of all negs with the specified negName in the specified zones
 func getNegObjectRefs(t *testing.T, cloud negtypes.NetworkEndpointGroupCloud, zones []string, negName string, version meta.Version) []negv1beta1.NegObjectReference {
@@ -3439,5 +3441,293 @@ func TestInitializeDesiredStateAndEnsureSyncers(t *testing.T) {
 	}
 	if syncer.IsStopped() {
 		t.Errorf("expected syncer %s to be started after EnsureSyncers", syncerKey)
+	}
+}
+
+func TestGCAbortsWhenNegBecomesDesired(t *testing.T) {
+	t.Parallel()
+
+	zones := []string{negtypes.TestZone1, negtypes.TestZone2}
+	testCases := []struct {
+		name               string
+		markDesiredMidHook bool
+		wantZone1Deleted   bool
+	}{
+		{
+			name:               "after snapshot before any delete",
+			markDesiredMidHook: false,
+			wantZone1Deleted:   false,
+		},
+		{
+			name:               "mid multi-zone deletion",
+			markDesiredMidHook: true,
+			wantZone1Deleted:   true,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			manager, testCloud, _, err := NewTestSyncerManager(fake.NewSimpleClientset())
+			if err != nil {
+				t.Fatalf("failed to create test syncer manager: %v", err)
+			}
+			defer manager.ShutDown()
+
+			portMap := newTestPortInfoMap(manager.namer)
+			negName := portMap[negtypes.PortInfoMapKey{ServicePort: port1}].NegName
+			_, cr := setupGCNEGAndCR(t, manager, namespace1, name1, fmt.Sprint(port1), negName, negv1beta1.VmIpPortEndpointType, zones)
+
+			markDesired := func() {
+				manager.InitializeDesiredState(map[apitypes.NamespacedName]negtypes.PortInfoMap{
+					{Namespace: namespace1, Name: name1}: portMap,
+				})
+			}
+			if tc.markDesiredMidHook {
+				mockNEG := testCloud.Compute().(*cloud.MockGCE).NetworkEndpointGroups().(*cloud.MockNetworkEndpointGroups)
+				mockNEG.DeleteHook = func(_ context2.Context, key *meta.Key, _ *cloud.MockNetworkEndpointGroups, _ ...cloud.Option) (bool, error) {
+					if key.Zone == negtypes.TestZone1 {
+						markDesired()
+					}
+					return false, nil
+				}
+			} else {
+				markDesired()
+			}
+
+			if errs := manager.processNEGDeletionCandidate(deletionCandidate{neg: cr, tbdOnly: false}, zones); len(errs) != 0 {
+				t.Fatalf("processNEGDeletionCandidate() returned unexpected errors: %v", errs)
+			}
+
+			_, err = manager.cloud.GetNetworkEndpointGroup(negName, negtypes.TestZone1, meta.VersionGA, klog.TODO())
+			if tc.wantZone1Deleted {
+				if !utils.IsNotFoundError(err) {
+					t.Errorf("expected GCE NEG in %s to be deleted, got err: %v", negtypes.TestZone1, err)
+				}
+			} else if err != nil {
+				t.Errorf("expected GCE NEG in %s to remain after abort, got err: %v", negtypes.TestZone1, err)
+			}
+			if _, err := manager.cloud.GetNetworkEndpointGroup(negName, negtypes.TestZone2, meta.VersionGA, klog.TODO()); err != nil {
+				t.Errorf("expected GCE NEG in %s to remain after abort, got err: %v", negtypes.TestZone2, err)
+			}
+
+			// Both patchNegStatus and deleteSvcNegCR must be skipped on abort.
+			gotCR, err := manager.svcNegClient.NetworkingV1beta1().ServiceNetworkEndpointGroups(namespace1).Get(context2.Background(), negName, metav1.GetOptions{})
+			if err != nil {
+				t.Fatalf("expected SvcNEG CR %s/%s to remain after abort, got err: %v", namespace1, negName, err)
+			}
+			if len(gotCR.Status.NetworkEndpointGroups) != len(zones) {
+				t.Errorf("expected SvcNEG CR to retain %d refs, got %d", len(zones), len(gotCR.Status.NetworkEndpointGroups))
+			}
+		})
+	}
+}
+
+func TestEnsureSyncersDeferredWhileGCInProgress(t *testing.T) {
+	t.Parallel()
+
+	manager, testCloud, _, err := NewTestSyncerManager(fake.NewSimpleClientset())
+	if err != nil {
+		t.Fatalf("failed to create test syncer manager: %v", err)
+	}
+	defer shutdownAndWaitForSyncers(t, manager)
+
+	portMap := newTestPortInfoMap(manager.namer)
+	portInfo := portMap[negtypes.PortInfoMapKey{ServicePort: port1}]
+	zones := []string{negtypes.TestZone1, negtypes.TestZone2}
+	svc, _ := setupGCNEGAndCR(t, manager, namespace1, name1, fmt.Sprint(port1), portInfo.NegName, negv1beta1.VmIpPortEndpointType, zones)
+	manager.serviceLister.Add(svc)
+
+	deleteStarted := make(chan struct{})
+	allowDeleteFinish := make(chan struct{})
+	var closeOnce sync.Once
+	mockNEG := testCloud.Compute().(*cloud.MockGCE).NetworkEndpointGroups().(*cloud.MockNetworkEndpointGroups)
+	mockNEG.DeleteHook = func(_ context2.Context, key *meta.Key, _ *cloud.MockNetworkEndpointGroups, _ ...cloud.Option) (bool, error) {
+		if key.Name == portInfo.NegName && key.Zone == negtypes.TestZone1 {
+			closeOnce.Do(func() { close(deleteStarted) })
+			<-allowDeleteFinish
+		}
+		return false, nil
+	}
+
+	gcDone := make(chan error, 1)
+	go func() {
+		gcDone <- manager.GC()
+	}()
+
+	select {
+	case <-deleteStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for GC delete to start")
+	}
+
+	// EnsureSyncers must not block and must return errNegGCInProgress while GC holds gcInProgress.
+	_, _, ensureErr := manager.EnsureSyncers(namespace1, name1, portMap)
+	if !errors.Is(ensureErr, errNegGCInProgress) {
+		t.Fatalf("EnsureSyncers() err = %v, want errors.Is(_, errNegGCInProgress)", ensureErr)
+	}
+	syncerKey := manager.getSyncerKey(namespace1, name1, negtypes.PortInfoMapKey{ServicePort: port1}, portInfo)
+	getSyncer := func() (negtypes.NegSyncer, bool) {
+		manager.mu.Lock()
+		defer manager.mu.Unlock()
+		s, ok := manager.syncerMap[syncerKey]
+		return s, ok
+	}
+	if _, exists := getSyncer(); exists {
+		t.Fatalf("expected syncer not to be created while GC is in progress")
+	}
+
+	// Unblock the in-flight zone 1 delete and wait for GC to abort remaining work.
+	close(allowDeleteFinish)
+	select {
+	case gcErr := <-gcDone:
+		if gcErr != nil {
+			t.Fatalf("manager.GC() returned error: %v", gcErr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for GC to finish")
+	}
+
+	// Zone 2 NEG and SvcNEG CR must survive because EnsureSyncers recorded desired state.
+	if _, err := manager.cloud.GetNetworkEndpointGroup(portInfo.NegName, negtypes.TestZone2, meta.VersionGA, klog.TODO()); err != nil {
+		t.Errorf("expected zone 2 GCE NEG to survive after EnsureSyncers marked it desired, got err: %v", err)
+	}
+	if _, err := manager.svcNegClient.NetworkingV1beta1().ServiceNetworkEndpointGroups(namespace1).Get(context2.Background(), portInfo.NegName, metav1.GetOptions{}); err != nil {
+		t.Errorf("expected SvcNEG CR to survive after EnsureSyncers marked it desired, got err: %v", err)
+	}
+
+	// Retry EnsureSyncers now that the in-flight delete finished: must succeed and start syncer.
+	if _, _, err := manager.EnsureSyncers(namespace1, name1, portMap); err != nil {
+		t.Fatalf("EnsureSyncers() retry after GC failed: %v", err)
+	}
+	syncer, ok := getSyncer()
+	if !ok || syncer.IsStopped() {
+		t.Errorf("expected syncer %s to be running after EnsureSyncers retry", syncerKey)
+	}
+}
+
+func TestGCSkipsNegWithShuttingDownSyncer(t *testing.T) {
+	t.Parallel()
+
+	manager, _, _, err := NewTestSyncerManager(fake.NewSimpleClientset())
+	if err != nil {
+		t.Fatalf("failed to create test syncer manager: %v", err)
+	}
+	defer manager.ShutDown()
+
+	portMap := newTestPortInfoMap(manager.namer)
+	portInfo := portMap[negtypes.PortInfoMapKey{ServicePort: port1}]
+	setupGCNEGAndCR(t, manager, namespace1, name1, fmt.Sprint(port1), portInfo.NegName, negv1beta1.VmIpPortEndpointType, []string{negtypes.TestZone1})
+
+	syncerKey := manager.getSyncerKey(namespace1, name1, negtypes.PortInfoMapKey{ServicePort: port1}, portInfo)
+	fs := &fakeSyncer{isStopped: true, isShuttingDown: true}
+	manager.syncerMap[syncerKey] = fs
+
+	if err := manager.GC(); err != nil {
+		t.Fatalf("manager.GC() failed: %v", err)
+	}
+	if _, err := manager.cloud.GetNetworkEndpointGroup(portInfo.NegName, negtypes.TestZone1, meta.VersionGA, klog.TODO()); err != nil {
+		t.Errorf("expected GCE NEG to remain while syncer is shutting down, got err: %v", err)
+	}
+	if _, err := manager.svcNegClient.NetworkingV1beta1().ServiceNetworkEndpointGroups(namespace1).Get(context2.Background(), portInfo.NegName, metav1.GetOptions{}); err != nil {
+		t.Errorf("expected SvcNEG CR to remain while syncer is shutting down, got err: %v", err)
+	}
+
+	// Once shutdown completes, GC removes the syncer, GCE NEG, and CR.
+	fs.isShuttingDown = false
+	if err := manager.GC(); err != nil {
+		t.Fatalf("manager.GC() after shutdown failed: %v", err)
+	}
+	if _, err := manager.cloud.GetNetworkEndpointGroup(portInfo.NegName, negtypes.TestZone1, meta.VersionGA, klog.TODO()); !utils.IsNotFoundError(err) {
+		t.Errorf("expected GCE NEG to be deleted once syncer finished shutting down, got err: %v", err)
+	}
+	if _, err := manager.svcNegClient.NetworkingV1beta1().ServiceNetworkEndpointGroups(namespace1).Get(context2.Background(), portInfo.NegName, metav1.GetOptions{}); err == nil {
+		t.Errorf("expected SvcNEG CR to be deleted once syncer finished shutting down")
+	}
+}
+
+func TestGCTBDOnlyDeletesTBDNegsForActiveService(t *testing.T) {
+	t.Parallel()
+
+	manager, _, _, err := NewTestSyncerManager(fake.NewSimpleClientset())
+	if err != nil {
+		t.Fatalf("failed to create test syncer manager: %v", err)
+	}
+	defer manager.ShutDown()
+
+	portMap := newTestPortInfoMap(manager.namer)
+	primaryNegName := portMap[negtypes.PortInfoMapKey{ServicePort: port1}].NegName
+	tbdNegName := primaryNegName + "-tbd"
+	reactivatedNegName := primaryNegName + "-reactivated"
+
+	_, cr := setupGCNEGAndCR(t, manager, namespace1, name1, fmt.Sprint(port1), primaryNegName, negv1beta1.VmIpPortEndpointType, []string{negtypes.TestZone1})
+	desc := utils.StandardNEGDescription{
+		ClusterUID:  string(manager.kubeSystemUID),
+		Namespace:   namespace1,
+		ServiceName: name1,
+		Port:        fmt.Sprint(port1),
+	}.String()
+	addTBDRef := func(negName, zone string) negv1beta1.NegObjectReference {
+		if err := manager.cloud.CreateNetworkEndpointGroup(&composite.NetworkEndpointGroup{
+			Version:             meta.VersionGA,
+			Name:                negName,
+			NetworkEndpointType: string(negv1beta1.VmIpPortEndpointType),
+			Description:         desc,
+		}, zone, klog.TODO()); err != nil {
+			t.Fatalf("failed to create GCE NEG %s in %s: %v", negName, zone, err)
+		}
+		return negv1beta1.NegObjectReference{
+			SelfLink:            cloud.SelfLink(meta.VersionGA, "mock-project", "networkEndpointGroups", meta.ZonalKey(negName, zone)),
+			NetworkEndpointType: negv1beta1.VmIpPortEndpointType,
+			State:               negv1beta1.ToBeDeletedState,
+		}
+	}
+	cr.Status.NetworkEndpointGroups = append(
+		cr.Status.NetworkEndpointGroups,
+		addTBDRef(tbdNegName, negtypes.TestZone2),
+		addTBDRef(reactivatedNegName, negtypes.TestZone3),
+	)
+	staleSnapshotCR := cr.DeepCopy()
+
+	// Mark the Service active in desired state.
+	manager.InitializeDesiredState(map[apitypes.NamespacedName]negtypes.PortInfoMap{
+		{Namespace: namespace1, Name: name1}: portMap,
+	})
+
+	// Simulate reactivatedNegName flipping back to ACTIVE in both API server and lister after the candidate snapshot.
+	latestCR := staleSnapshotCR.DeepCopy()
+	latestCR.Status.NetworkEndpointGroups[2].State = negv1beta1.ActiveState
+	if _, err := manager.svcNegClient.NetworkingV1beta1().ServiceNetworkEndpointGroups(namespace1).Update(context2.Background(), latestCR, metav1.UpdateOptions{}); err != nil {
+		t.Fatalf("failed to update SvcNEG CR with reactivated ref: %v", err)
+	}
+	manager.svcNegLister.Update(latestCR)
+
+	if errs := manager.processNEGDeletionCandidate(deletionCandidate{neg: staleSnapshotCR, tbdOnly: true}, []string{negtypes.TestZone1, negtypes.TestZone2, negtypes.TestZone3}); len(errs) != 0 {
+		t.Fatalf("processNEGDeletionCandidate(tbdOnly) returned errors: %v", errs)
+	}
+
+	// Still-TBD NEG must be deleted; ACTIVE and reactivated NEGs must remain.
+	if _, err := manager.cloud.GetNetworkEndpointGroup(tbdNegName, negtypes.TestZone2, meta.VersionGA, klog.TODO()); !utils.IsNotFoundError(err) {
+		t.Errorf("expected TO_BE_DELETED NEG %s to be deleted, got err: %v", tbdNegName, err)
+	}
+	if _, err := manager.cloud.GetNetworkEndpointGroup(primaryNegName, negtypes.TestZone1, meta.VersionGA, klog.TODO()); err != nil {
+		t.Errorf("expected ACTIVE NEG %s to remain, got err: %v", primaryNegName, err)
+	}
+	if _, err := manager.cloud.GetNetworkEndpointGroup(reactivatedNegName, negtypes.TestZone3, meta.VersionGA, klog.TODO()); err != nil {
+		t.Errorf("expected reactivated NEG %s to remain, got err: %v", reactivatedNegName, err)
+	}
+
+	// Patched SvcNEG CR must keep primary and reactivated refs in ACTIVE state and remove only the deleted TBD ref.
+	gotCR, err := manager.svcNegClient.NetworkingV1beta1().ServiceNetworkEndpointGroups(namespace1).Get(context2.Background(), primaryNegName, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("expected SvcNEG CR to remain for active Service, got err: %v", err)
+	}
+	wantRefs := []negv1beta1.NegObjectReference{
+		latestCR.Status.NetworkEndpointGroups[0],
+		latestCR.Status.NetworkEndpointGroups[2],
+	}
+	if diff := cmp.Diff(wantRefs, gotCR.Status.NetworkEndpointGroups); diff != "" {
+		t.Errorf("patched SvcNEG status refs mismatch (-want +got):\n%s", diff)
 	}
 }

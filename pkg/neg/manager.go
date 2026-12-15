@@ -18,6 +18,7 @@ package neg
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -57,6 +58,8 @@ import (
 	"k8s.io/utils/ptr"
 )
 
+var errNegGCInProgress = errors.New("NEG garbage collection is in progress")
+
 type serviceKey struct {
 	namespace string
 	name      string
@@ -89,8 +92,16 @@ type syncerManager struct {
 	mu sync.Mutex
 	// svcPortMap is the canonical indicator for whether a service needs NEG.
 	// key consists of service namespace and name. Value is a map of ServicePort
-	// Port:TargetPort, which represents ports that require NEG
+	// Port:TargetPort, which represents ports that require NEG.
+	// Must only be mutated via setServicePortsLocked or deleteServicePortsLocked
+	// so desiredNegNames stays in sync.
 	svcPortMap map[serviceKey]negtypes.PortInfoMap
+	// desiredNegNames ref-counts NEG names currently desired in svcPortMap.
+	// Protected by mu.
+	desiredNegNames map[string]int
+	// gcInProgress tracks NEG names with an in-flight GCE delete call.
+	// Protected by mu.
+	gcInProgress map[string]struct{}
 	// svcPreprovisioningZonesMap keeps track of services with pre-provisioning zones annotations per NEG type.
 	// Key consists of service namespace, name, and NEG type. Value contains the last known set of zone names.
 	svcPreprovisioningZonesMap map[preprovisioningZonesKey]sets.Set[string]
@@ -182,6 +193,8 @@ func newSyncerManager(namer negtypes.NetworkEndpointGroupNamer,
 		endpointSliceLister:        endpointSliceLister,
 		svcNegLister:               svcNegLister,
 		svcPortMap:                 make(map[serviceKey]negtypes.PortInfoMap),
+		desiredNegNames:            make(map[string]int),
+		gcInProgress:               make(map[string]struct{}),
 		svcPreprovisioningZonesMap: make(map[preprovisioningZonesKey]sets.Set[string]),
 		syncerMap:                  make(map[negtypes.NegSyncerKey]negtypes.NegSyncer),
 		syncerMetrics:              syncerMetrics,
@@ -213,8 +226,56 @@ func (manager *syncerManager) InitializeDesiredState(svcPorts map[types.Namespac
 		if _, exists := manager.svcPortMap[key]; exists {
 			continue
 		}
-		manager.svcPortMap[key] = portInfoMap
+		manager.setServicePortsLocked(key, portInfoMap)
 	}
+}
+
+func (manager *syncerManager) setServicePortsLocked(key serviceKey, newPorts negtypes.PortInfoMap) {
+	if oldPorts, ok := manager.svcPortMap[key]; ok {
+		manager.removeDesiredPortsLocked(oldPorts)
+	}
+	manager.svcPortMap[key] = newPorts
+	manager.addDesiredPortsLocked(newPorts)
+}
+
+func (manager *syncerManager) deleteServicePortsLocked(key serviceKey) {
+	if oldPorts, ok := manager.svcPortMap[key]; ok {
+		manager.removeDesiredPortsLocked(oldPorts)
+		delete(manager.svcPortMap, key)
+	}
+}
+
+func (manager *syncerManager) addDesiredPortsLocked(ports negtypes.PortInfoMap) {
+	for _, portInfo := range ports {
+		manager.desiredNegNames[portInfo.NegName]++
+	}
+}
+
+func (manager *syncerManager) removeDesiredPortsLocked(ports negtypes.PortInfoMap) {
+	for _, portInfo := range ports {
+		if count := manager.desiredNegNames[portInfo.NegName]; count <= 1 {
+			delete(manager.desiredNegNames, portInfo.NegName)
+		} else {
+			manager.desiredNegNames[portInfo.NegName] = count - 1
+		}
+	}
+}
+
+func (manager *syncerManager) isNegDesiredLocked(negName string) bool {
+	return manager.desiredNegNames[negName] > 0
+}
+
+func (manager *syncerManager) hasShuttingDownSyncerLocked(negName string) bool {
+	for syncerKey, syncer := range manager.syncerMap {
+		if syncerKey.NegName == negName && syncer.IsShuttingDown() {
+			return true
+		}
+	}
+	return false
+}
+
+func (manager *syncerManager) isNegDesiredOrShuttingDownLocked(negName string) bool {
+	return manager.isNegDesiredLocked(negName) || manager.hasShuttingDownSyncerLocked(negName)
 }
 
 // EnsureSyncer starts and stops syncers based on the input service ports. Returns the number of
@@ -242,7 +303,9 @@ func (manager *syncerManager) EnsureSyncers(namespace, name string, newPorts neg
 	// By removing the duplicate ports in removes and adds, this prevents disruption of NEG syncer due to the config changes
 	// Hence, Existing NEG syncer for the service port will always work
 	manager.removeCommonPorts(adds, removes)
-	manager.svcPortMap[key] = newPorts
+	// Update desired state first so any concurrent GC sees these NEGs as desired
+	// and aborts further deletions.
+	manager.setServicePortsLocked(key, newPorts)
 	manager.logger.V(3).Info("EnsureSyncer is syncing ports", "service", klog.KRef(namespace, name), "ports", fmt.Sprintf("%+v", newPorts), "portsToRemove", fmt.Sprintf("%+v", removes), "portsToAdd", fmt.Sprintf("%+v", adds))
 
 	errList := []error{}
@@ -264,7 +327,13 @@ func (manager *syncerManager) EnsureSyncers(namespace, name string, newPorts neg
 	var wg sync.WaitGroup
 	var stateMu sync.Mutex
 	errListSyncerStart := []error{}
+	var gcInProgressErrs []error
 	for svcPort, portInfo := range newPorts {
+		if _, deleting := manager.gcInProgress[portInfo.NegName]; deleting {
+			manager.logger.V(2).Info("Deferring NEG syncer start while GC deletion is in progress", "service", klog.KRef(namespace, name), "negName", portInfo.NegName)
+			gcInProgressErrs = append(gcInProgressErrs, fmt.Errorf("NEG %s: %w", portInfo.NegName, errNegGCInProgress))
+			continue
+		}
 
 		// Start each syncer in parallel to avoid waiting for blocking ensureSvcNegCR()
 		wg.Go(func() {
@@ -359,6 +428,7 @@ func (manager *syncerManager) EnsureSyncers(namespace, name string, newPorts neg
 		})
 	}
 	wg.Wait()
+	errListSyncerStart = append(errListSyncerStart, gcInProgressErrs...)
 
 	errorSyncers := len(errListSyncerStart)
 	successfulSyncers := len(newPorts) - errorSyncers
@@ -428,7 +498,7 @@ func (manager *syncerManager) StopSyncer(namespace, name string) {
 				syncer.Stop()
 			}
 		}
-		delete(manager.svcPortMap, key)
+		manager.deleteServicePortsLocked(key)
 		delete(manager.svcPreprovisioningZonesMap, preprovisioningZonesKey{serviceKey: key, negType: negtypes.VmIpPortEndpointType})
 		delete(manager.svcPreprovisioningZonesMap, preprovisioningZonesKey{serviceKey: key, negType: negtypes.VmIpEndpointType})
 	}
@@ -678,11 +748,6 @@ func (manager *syncerManager) garbageCollectNEGWithCRD() error {
 		}
 	}()
 
-	// This section includes a potential race condition between deleting neg here and users adds the neg annotation.
-	// The worst outcome of the race condition is that neg is deleted in the end but user actually specifies a neg.
-	// This would be resolved (sync neg) when the next endpoint update or resync arrives.
-	// TODO: avoid race condition here
-
 	var errList []error
 	// errListMutex protects writes to errList. It should be acquired when one
 	// expects concurrent writes to errList.
@@ -749,8 +814,14 @@ func (manager *syncerManager) processNEGDeletionCandidate(candidate deletionCand
 	deletedNegs := make(map[negtypes.NegInfo]struct{})
 
 	for _, negRef := range svcNegCR.Status.NetworkEndpointGroups {
-		if candidate.tbdOnly && negRef.State != negv1beta1.ToBeDeletedState {
-			continue
+		if candidate.tbdOnly {
+			if negRef.State != negv1beta1.ToBeDeletedState {
+				continue
+			}
+			if !manager.isNegRefStillTBD(svcNegCR, negRef.SelfLink) {
+				manager.logger.V(2).Info("Skipping TO_BE_DELETED NEG deletion because reference is no longer TO_BE_DELETED", "svcneg", klog.KObj(svcNegCR), "selfLink", negRef.SelfLink)
+				continue
+			}
 		}
 		resourceID, err := cloud.ParseResourceURL(negRef.SelfLink)
 		// ParseResourceURL returns no key and no error for a project URL.
@@ -772,7 +843,16 @@ func (manager *syncerManager) processNEGDeletionCandidate(candidate deletionCand
 			continue
 		}
 		negType := negTypeFromCR(svcNegCR, negRef.NetworkEndpointType)
-		negDeleted := manager.deleteNegOrReportErr(resourceID.Key.Name, resourceID.Key.Zone, svcNegCR, negType, &errList)
+		var negDeleted bool
+		if candidate.tbdOnly {
+			negDeleted = manager.deleteNegOrReportErr(resourceID.Key.Name, resourceID.Key.Zone, svcNegCR, negType, &errList)
+		} else {
+			var aborted bool
+			negDeleted, aborted = manager.deleteNegIfStillUnused(resourceID.Key.Name, resourceID.Key.Zone, svcNegCR, negType, &errList)
+			if aborted {
+				return errList
+			}
+		}
 		if negDeleted {
 			deletedNegs[negtypes.NegInfo{Name: resourceID.Key.Name, Zone: resourceID.Key.Zone}] = struct{}{}
 		}
@@ -784,7 +864,10 @@ func (manager *syncerManager) processNEGDeletionCandidate(candidate deletionCand
 		negType := negTypeFromCR(svcNegCR, "")
 		manager.logger.V(2).Info("Deletion candidate has 0 NEG reference", "svcneg", klog.KObj(svcNegCR), "svcNegCR", svcNegCR)
 		for _, zone := range zones {
-			negDeleted := manager.deleteNegOrReportErr(svcNegCR.Name, zone, svcNegCR, negType, &errList)
+			negDeleted, aborted := manager.deleteNegIfStillUnused(svcNegCR.Name, zone, svcNegCR, negType, &errList)
+			if aborted {
+				return errList
+			}
 			if negDeleted {
 				deletedNegs[negtypes.NegInfo{Name: svcNegCR.Name, Zone: zone}] = struct{}{}
 			}
@@ -797,12 +880,29 @@ func (manager *syncerManager) processNEGDeletionCandidate(candidate deletionCand
 		// CR will not be deleted, clear the reference for deleted NEGs in the
 		// NEG CR.
 		if len(deletedNegs) != 0 {
-			updatedCR := svcNegCR.DeepCopy()
+			if !candidate.tbdOnly && manager.isNegDesiredOrShuttingDown(svcNegCR.Name) {
+				manager.logger.V(2).Info("NEG CR is still desired or syncer is shutting down, skipping status patch", "svcneg", klog.KObj(svcNegCR))
+				return errList
+			}
+			obj, exists, err := manager.svcNegLister.GetByKey(fmt.Sprintf("%s/%s", svcNegCR.Namespace, svcNegCR.Name))
+			if err != nil {
+				errList = append(errList, err)
+				return errList
+			}
+			if !exists {
+				return errList
+			}
+			latestCR, ok := obj.(*negv1beta1.ServiceNetworkEndpointGroup)
+			if !ok {
+				errList = append(errList, fmt.Errorf("unexpected type %T for svcneg %s/%s", obj, svcNegCR.Namespace, svcNegCR.Name))
+				return errList
+			}
+			updatedCR := latestCR.DeepCopy()
 
 			if errs := ensureExistingNegRef(updatedCR, deletedNegs); len(errs) != 0 {
 				errList = append(errList, errs...)
 			}
-			if _, err := patchNegStatus(manager.svcNegClient, *svcNegCR, *updatedCR, manager.negMetrics); err != nil {
+			if _, err := patchNegStatus(manager.svcNegClient, *latestCR, *updatedCR, manager.negMetrics); err != nil {
 				errList = append(errList, err)
 			}
 		}
@@ -813,15 +913,10 @@ func (manager *syncerManager) processNEGDeletionCandidate(candidate deletionCand
 		manager.mu.Lock()
 		defer manager.mu.Unlock()
 
-		// Verify that the NEG is still not wanted before deleting the CR. Mitigates the possibility of the race
-		// condition mentioned in garbageCollectNEGWithCRD()
-		svcKey := getServiceKey(svcNegCR.Namespace, svcNegCR.GetLabels()[negtypes.NegCRServiceNameKey])
-		portInfoMap := manager.svcPortMap[svcKey]
-		for _, portInfo := range portInfoMap {
-			if portInfo.NegName == svcNegCR.Name {
-				manager.logger.V(2).Info("NEG CR is still desired, skipping deletion", "svcneg", klog.KObj(svcNegCR))
-				return
-			}
+		// Verify that the NEG is still not wanted before deleting the CR.
+		if manager.isNegDesiredOrShuttingDownLocked(svcNegCR.Name) {
+			manager.logger.V(2).Info("NEG CR is still desired or syncer is shutting down, skipping deletion", "svcneg", klog.KObj(svcNegCR))
+			return
 		}
 
 		manager.logger.V(2).Info("Deleting NEG CR", "svcneg", klog.KObj(svcNegCR))
@@ -835,6 +930,60 @@ func (manager *syncerManager) processNEGDeletionCandidate(candidate deletionCand
 	}()
 
 	return errList
+}
+
+func (manager *syncerManager) isNegDesiredOrShuttingDown(negName string) bool {
+	manager.mu.Lock()
+	defer manager.mu.Unlock()
+	return manager.isNegDesiredOrShuttingDownLocked(negName)
+}
+
+func (manager *syncerManager) tryStartNegGC(negName string) bool {
+	manager.mu.Lock()
+	defer manager.mu.Unlock()
+	if manager.isNegDesiredOrShuttingDownLocked(negName) {
+		return false
+	}
+	manager.gcInProgress[negName] = struct{}{}
+	return true
+}
+
+func (manager *syncerManager) finishNegGC(negName string) {
+	manager.mu.Lock()
+	defer manager.mu.Unlock()
+	delete(manager.gcInProgress, negName)
+}
+
+// deleteNegIfStillUnused re-checks under mu that the NEG is neither desired nor
+// shutting down, marks it as gcInProgress for the single-zone cloud delete, and
+// clears gcInProgress when the delete returns.
+func (manager *syncerManager) deleteNegIfStillUnused(name, zone string, svcNegCR *negv1beta1.ServiceNetworkEndpointGroup, negType negv1beta1.NetworkEndpointType, errList *[]error) (deleted bool, aborted bool) {
+	if !manager.tryStartNegGC(svcNegCR.Name) {
+		manager.logger.V(2).Info("Aborting NEG deletion because NEG is desired or syncer is still shutting down", "svcneg", klog.KObj(svcNegCR), "negName", name, "zone", zone)
+		return false, true
+	}
+	defer manager.finishNegGC(svcNegCR.Name)
+
+	return manager.deleteNegOrReportErr(name, zone, svcNegCR, negType, errList), false
+}
+
+// isNegRefStillTBD checks the latest cached SvcNEG CR to verify the given
+// NEG reference is still in TO_BE_DELETED state.
+func (manager *syncerManager) isNegRefStillTBD(svcNegCR *negv1beta1.ServiceNetworkEndpointGroup, selfLink string) bool {
+	obj, exists, err := manager.svcNegLister.GetByKey(fmt.Sprintf("%s/%s", svcNegCR.Namespace, svcNegCR.Name))
+	if err != nil || !exists {
+		return false
+	}
+	latestCR, ok := obj.(*negv1beta1.ServiceNetworkEndpointGroup)
+	if !ok {
+		return false
+	}
+	for _, ref := range latestCR.Status.NetworkEndpointGroups {
+		if ref.SelfLink == selfLink {
+			return ref.State == negv1beta1.ToBeDeletedState
+		}
+	}
+	return false
 }
 
 // deleteNegOrReportErr will attempt to delete the specified NEG resource in the

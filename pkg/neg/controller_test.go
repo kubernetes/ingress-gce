@@ -36,6 +36,7 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	utilerrors "k8s.io/apimachinery/pkg/util/errors"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/kubernetes"
@@ -3923,5 +3924,70 @@ func TestRunReturnsEarlyWhenStopClosedBeforeSync(t *testing.T) {
 	mgr := controller.manager.(*syncerManager)
 	if len(mgr.svcPortMap) != 0 {
 		t.Errorf("expected svcPortMap to stay empty when stopped before sync, got %d entries", len(mgr.svcPortMap))
+	}
+}
+
+func TestHandleErrGCInProgressRequeuesWithoutWarningEvent(t *testing.T) {
+	t.Parallel()
+
+	kubeClient := fake.NewSimpleClientset()
+	controller, err := newTestController(kubeClient)
+	if err != nil {
+		t.Fatalf("failed to create test controller: %v", err)
+	}
+	defer controller.stop()
+
+	recorder := record.NewFakeRecorder(10)
+	controller.recorder = recorder
+
+	svc := &v1.Service{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: testServiceNamespace,
+			Name:      testServiceName,
+		},
+	}
+	controller.serviceLister.Add(svc)
+	key := utils.ServiceKeyFunc(svc.Namespace, svc.Name)
+
+	// Pure errNegGCInProgress (both directly wrapped and inside an Aggregate)
+	// should requeue without emitting a Warning event.
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{
+			name: "wrapped",
+			err:  fmt.Errorf("NEG test-neg: %w", errNegGCInProgress),
+		},
+		{
+			name: "aggregate",
+			err:  utilerrors.NewAggregate([]error{fmt.Errorf("NEG test-neg: %w", errNegGCInProgress)}),
+		},
+	} {
+		controller.serviceQueue.Forget(key)
+		controller.handleErr(tc.err, key)
+		if got := controller.serviceQueue.NumRequeues(key); got <= 0 {
+			t.Errorf("%s: expected key %q to be requeued, got NumRequeues=%d", tc.name, key, got)
+		}
+		select {
+		case ev := <-recorder.Events:
+			t.Fatalf("%s: expected no Warning event for errNegGCInProgress, got %q", tc.name, ev)
+		default:
+		}
+	}
+
+	// Mixed errors (errNegGCInProgress + another error) must still emit a Warning event.
+	mixedErr := utilerrors.NewAggregate([]error{
+		fmt.Errorf("NEG test-neg: %w", errNegGCInProgress),
+		fmt.Errorf("unrelated failure"),
+	})
+	controller.handleErr(mixedErr, key)
+	select {
+	case ev := <-recorder.Events:
+		if !strings.Contains(ev, apiv1.EventTypeWarning) || !strings.Contains(ev, "ProcessServiceFailed") {
+			t.Errorf("got event %q, want Warning ProcessServiceFailed", ev)
+		}
+	default:
+		t.Fatal("expected Warning event for mixed error, got none")
 	}
 }
