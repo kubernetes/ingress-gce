@@ -137,6 +137,7 @@ func (c *Controller) syncLoadBalancer(svc *v1.Service, svcLogger klog.Logger) (s
 		}
 	}
 
+	allErrs := append(errs, hcErrs...)
 	ingresses := lbIngresses(usable)
 	c.reportUnusableFRs(svc, errs, len(ingresses))
 	if len(ingresses) == 0 {
@@ -144,9 +145,15 @@ func (c *Controller) syncLoadBalancer(svc *v1.Service, svcLogger klog.Logger) (s
 		if len(errs) > 0 {
 			firstErr = errs[0]
 		}
+		svcLogger.Info("Synced L4 Standalone NEG service with 0 usable FRs, clearing status", "errors", allErrs)
 		return schemes, c.clearLoadBalancerStatus(svc, classifyError(firstErr), append(errs, hcErrs...), svcLogger)
 	}
-	return schemes, c.programLoadBalancerStatus(svc, ingresses, append(errs, hcErrs...), svcLogger)
+	err = c.programLoadBalancerStatus(svc, ingresses, allErrs, svcLogger)
+	if err != nil {
+		return schemes, err
+	}
+	svcLogger.Info("Successfully synced L4 Standalone NEG service", "vipCount", len(ingresses), "errors", allErrs)
+	return schemes, nil
 }
 
 // resolveFR retrieves the forwarding rule and its backend service, and checks
