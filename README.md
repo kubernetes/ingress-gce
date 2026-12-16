@@ -1,3 +1,7 @@
+# This branch is EOL and will no longer be updated.
+
+For K8s 1.36 use branch release-1.41 or later for other K8s versions.
+
 # GLBC
 
 [![GitHub release](https://img.shields.io/github/release/kubernetes/ingress-gce.svg)](https://github.com/kubernetes/ingress-gce/releases)
