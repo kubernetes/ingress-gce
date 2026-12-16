@@ -63,8 +63,23 @@ push-e2e:
 	@$(MAKE) --no-print-directory containers push
 
 # update generated code
-generate:
-	hack/update-codegen.sh
+.PHONY: generate
+generate: build-dirs
+	@docker run                                                            \
+	    --rm                                                               \
+	    --sig-proxy=true                                                   \
+	    -u "$$(id -u):$$(id -g)"                                           \
+	    -e HOME=/tmp                                                       \
+	    -e GOPATH=/go                                                      \
+	    -e GOCACHE=/.cache/go-build                                        \
+	    -e GOTOOLCHAIN=local                                               \
+	    -e GOFLAGS=-modcacherw                                             \
+	    -v "$$(pwd -P)/.go:/go"                                            \
+	    -v "$$(pwd -P):/go/src/$(PKG)"                                     \
+	    -v "$$(pwd -P)/.go/cache:/.cache/go-build"                         \
+	    -w /go/src/$(PKG)                                                  \
+	    "$(BUILD_IMAGE)"                                                   \
+	    ./hack/update-codegen.sh
 # run linters, ensure generated code, etc.
 .PHONY: verify
 verify: build-dirs
