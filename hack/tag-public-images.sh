@@ -19,17 +19,25 @@
 # `public-image-` prefixed tag, while preserving a permanent
 # `deprecated-public-image-<sha256>` tag on any previously tagged images.
 #
+# When an `EOL-branch` file exists in the repository root, the script instead
+# deprecates both any previously tagged images and the newly pushed images
+# immediately (`deprecated-public-image-<sha256>`), deletes existing
+# `public-image-<version>*` tags, and adds `<version>-<arch>` branch tags to
+# the multiarch repository's per-arch child manifests.
+#
 # Required ENV variables:
 # * REGISTRY           (e.g. "gcr.io/k8s-ingress-image-push")
 # * VERSION            (e.g. "release-1.35" or "main")
 #
 # Optional ENV variables:
-# * CONTAINER_BINARIES (default: "glbc 404-server-with-metrics echo")
-# * ALL_ARCH           (default: "amd64 arm64")
-# * CONTAINER_PREFIX   (default: "ingress-gce")
+# * CONTAINER_BINARIES    (default: "glbc 404-server-with-metrics echo")
+# * ALL_ARCH              (default: "amd64 arm64")
+# * CONTAINER_PREFIX      (default: "ingress-gce")
 # * PUBLIC_TAG_PREFIX     (default: "public-image-")
 # * DEPRECATED_TAG_PREFIX (default: "deprecated-public-image-")
-# * KRANE              (optional path to pre-installed krane binary)
+# * REPO_ROOT             (default: repository root containing this script)
+# * EOL_FILE              (default: "${REPO_ROOT}/EOL-branch")
+# * KRANE                 (optional path to pre-installed krane binary)
 
 set -o errexit
 set -o nounset
@@ -42,6 +50,13 @@ ALL_ARCH="${ALL_ARCH:-amd64 arm64}"
 CONTAINER_PREFIX="${CONTAINER_PREFIX:-ingress-gce}"
 PUBLIC_TAG_PREFIX="${PUBLIC_TAG_PREFIX:-public-image-}"
 DEPRECATED_TAG_PREFIX="${DEPRECATED_TAG_PREFIX:-deprecated-public-image-}"
+REPO_ROOT="${REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." &> /dev/null && pwd -P)}"
+EOL_FILE="${EOL_FILE:-${REPO_ROOT}/EOL-branch}"
+
+IS_EOL_BRANCH="false"
+if [[ -e "${EOL_FILE}" ]]; then
+  IS_EOL_BRANCH="true"
+fi
 
 TMP_DIR=""
 KRANE="${KRANE:-}"
@@ -69,7 +84,7 @@ download_krane() {
   tarball="go-containerregistry_${os}_${arch}.tar.gz"
   download_url="https://github.com/google/go-containerregistry/releases/download/${krane_version}/${tarball}"
 
-  # Pinned SHA-256 checksums for go-containerregistry v0.21.5 release archives
+  # Pinned SHA-256 checksums for go-containerregistry v0.22.1 release archives
   local -A expected_sha256_map=(
     ["go-containerregistry_Linux_arm64.tar.gz"]="898c0cff975f898a33e8c4580bdafb0e7c02c7faa33374e946762f97c4ab7110"
     ["go-containerregistry_Linux_armv6.tar.gz"]="cf9fa6a9a651c280257bb5ad506b369c50b7860d1f829ca6c4035b320c2cafbb"
@@ -108,9 +123,22 @@ list_repo_tags() {
   "${KRANE}" ls "${repo}" > "${out_file}"
 }
 
-# Tags a digest with public_tag. If public_tag already exists in repo and points
-# to a different digest, the previous digest is first tagged with
-# deprecated-public-image-<sha256_hex> so it retains a permanent tag.
+tag_as_deprecated() {
+  local repo="$1"
+  local digest="$2"
+  local reason="$3"
+
+  validate_digest "${digest}"
+  local deprecated_tag="${DEPRECATED_TAG_PREFIX}${digest#sha256:}"
+  echo "Deprecating ${reason} (${digest}) as ${deprecated_tag}"
+  "${KRANE}" tag "${repo}@${digest}" "${deprecated_tag}"
+}
+
+# Tags a digest with public_tag (normal branch), or deprecates it immediately
+# and deletes any existing public_tag (EOL branch).
+# If public_tag already exists in repo and points to a different digest, the
+# previous digest is first tagged with deprecated-public-image-<sha256_hex> so
+# it retains a permanent tag.
 tag_digest_with_deprecation() {
   local repo="$1"
   local new_digest="$2"
@@ -119,19 +147,34 @@ tag_digest_with_deprecation() {
 
   validate_digest "${new_digest}"
 
+  local has_public_tag="false"
+  local old_digest=""
   if grep -Fxq -- "${public_tag}" "${existing_tags_file}"; then
-    local old_digest
+    has_public_tag="true"
     old_digest=$("${KRANE}" digest "${repo}:${public_tag}")
     validate_digest "${old_digest}"
+  fi
 
+  if [[ "${IS_EOL_BRANCH}" == "true" ]]; then
+    if [[ "${has_public_tag}" == "true" && "${old_digest}" != "${new_digest}" ]]; then
+      tag_as_deprecated "${repo}" "${old_digest}" "previous ${repo}:${public_tag}"
+    fi
+
+    tag_as_deprecated "${repo}" "${new_digest}" "EOL image in ${repo}"
+
+    if [[ "${has_public_tag}" == "true" ]]; then
+      echo "Deleting ${repo}:${public_tag} on EOL branch"
+      "${KRANE}" delete "${repo}:${public_tag}"
+    fi
+    return 0
+  fi
+
+  if [[ "${has_public_tag}" == "true" ]]; then
     if [[ "${old_digest}" == "${new_digest}" ]]; then
       echo "Skipping ${repo}:${public_tag}: already points to ${new_digest}"
       return 0
     fi
-
-    local deprecated_tag="${DEPRECATED_TAG_PREFIX}${old_digest#sha256:}"
-    echo "Deprecating previous ${repo}:${public_tag} (${old_digest}) as ${deprecated_tag}"
-    "${KRANE}" tag "${repo}@${old_digest}" "${deprecated_tag}"
+    tag_as_deprecated "${repo}" "${old_digest}" "previous ${repo}:${public_tag}"
   fi
 
   echo "Tagging ${repo}@${new_digest} as ${public_tag}"
@@ -178,12 +221,20 @@ tag_binary_public_images() {
       return 1
     fi
     tag_digest_with_deprecation "${multiarch_repo}" "${child_digest}" "${public_tag}-${arch}" "${tags_file}"
+    if [[ "${IS_EOL_BRANCH}" == "true" ]]; then
+      echo "Tagging ${multiarch_repo}@${child_digest} as ${VERSION}-${arch}"
+      "${KRANE}" tag "${multiarch_repo}@${child_digest}" "${VERSION}-${arch}"
+    fi
   done
 }
 
 main() {
   TMP_DIR="$(mktemp -d)"
   trap cleanup EXIT
+
+  if [[ "${IS_EOL_BRANCH}" == "true" ]]; then
+    echo "EOL marker file found (${EOL_FILE}): deprecating images immediately and removing ${PUBLIC_TAG_PREFIX}${VERSION}* tags"
+  fi
 
   if [[ -z "${KRANE}" ]]; then
     download_krane "${TMP_DIR}"
