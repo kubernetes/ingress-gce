@@ -52,7 +52,7 @@ if [[ -n "${diff_output}" || -n "${untracked_files}" ]]; then
     echo "${diff_output}" >&2
   fi
   echo "Generated files need to be updated" >&2
-  echo "Please run 'hack/update-codegen.sh'" >&2
+  echo "Please run 'make generate'" >&2
   exit 1
 fi
 
