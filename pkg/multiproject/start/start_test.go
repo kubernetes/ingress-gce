@@ -37,7 +37,6 @@ import (
 	providerconfigv1 "k8s.io/ingress-gce/pkg/apis/providerconfig/v1"
 	svcnegv1 "k8s.io/ingress-gce/pkg/apis/svcneg/v1beta1"
 	"k8s.io/ingress-gce/pkg/flags"
-	"k8s.io/ingress-gce/pkg/multiproject/common/finalizer"
 	multiprojectgce "k8s.io/ingress-gce/pkg/multiproject/common/gce"
 	"k8s.io/ingress-gce/pkg/multiproject/common/testutil"
 	negtypes "k8s.io/ingress-gce/pkg/neg/types"
@@ -725,7 +724,7 @@ func waitForProviderConfigFinalizer(
 			return false, err
 		}
 		for _, f := range pcCheck.Finalizers {
-			if f == finalizer.ProviderConfigNEGCleanupFinalizer {
+			if f == ProviderConfigNEGCleanupFinalizer {
 				t.Logf("ProviderConfig %q has expected finalizer", pc.Name)
 				return true, nil
 			}
@@ -957,7 +956,7 @@ func waitForProviderConfigFinalizerRemoved(
 			return false, err
 		}
 		for _, f := range current.Finalizers {
-			if f == finalizer.ProviderConfigNEGCleanupFinalizer {
+			if f == ProviderConfigNEGCleanupFinalizer {
 				t.Logf("ProviderConfig %q still has finalizer, waiting for removal", name)
 				return false, nil
 			}
