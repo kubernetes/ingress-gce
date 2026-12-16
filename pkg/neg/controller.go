@@ -589,19 +589,23 @@ func NewController(
 }
 
 func (c *Controller) Run() {
-	// An error means stopCh was closed while waiting; proceed anyway since the
-	// workers below exit immediately and the deferred cleanup still runs.
 	if err := wait.PollUntilContextCancel(wait.ContextForChannel(c.stopCh), 5*time.Second, false, func(context.Context) (bool, error) {
 		c.logger.V(2).Info("Waiting for initial sync")
 		return c.hasSynced(), nil
 	}); err != nil {
 		c.logger.Error(err, "Stopped waiting for initial sync")
+		c.stop()
+		return
 	}
 
 	if c.enableNEGBinding {
 		if err := c.negBindingManager.InitializeOwnershipRegistry(); err != nil {
 			c.logger.Error(err, "Failed to initialize NEG ownership registry")
 		}
+	}
+
+	if !c.readOnlyMode {
+		c.initializeDesiredState()
 	}
 
 	c.logger.V(2).Info("Starting network endpoint group controller")
@@ -623,9 +627,14 @@ func (c *Controller) Run() {
 		go wait.Until(c.nodeTopologyWorker, time.Second, c.stopCh)
 	}
 	go func() {
-		// Wait for gcPeriod to run the first GC
-		// This is to make sure that all services are fully processed before running GC.
-		time.Sleep(c.gcPeriod)
+		// Wait for gcPeriod before running the first GC.
+		timer := time.NewTimer(c.gcPeriod)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-c.stopCh:
+			return
+		}
 		wait.Until(c.gc, c.gcPeriod, c.stopCh)
 	}()
 	go c.reflector.Run(c.stopCh)
@@ -792,37 +801,12 @@ func (c *Controller) processService(key string) error {
 		bindingErr = c.negBindingManager.EnsureSyncersForService(namespace, name)
 	}
 
-	negUsage := metricscollector.NegServiceState{}
-	svcPortInfoMap := make(negtypes.PortInfoMap)
-	networkInfo, err := c.networkResolver.ServiceNetwork(service)
+	svcPortInfoMap, negUsage, err := c.calculateDesiredPorts(service, true)
 	if err != nil {
-		return utilerrors.NewAggregate([]error{err, bindingErr})
-	}
-	if err := c.mergeDefaultBackendServicePortInfoMap(key, service, svcPortInfoMap, networkInfo); err != nil {
-		return utilerrors.NewAggregate([]error{err, bindingErr})
-	}
-	negUsage.IngressNeg = len(svcPortInfoMap)
-	if err := c.mergeIngressPortInfo(service, types.NamespacedName{Namespace: namespace, Name: name}, svcPortInfoMap, networkInfo); err != nil {
-		return utilerrors.NewAggregate([]error{err, bindingErr})
-	}
-	negUsage.IngressNeg = len(svcPortInfoMap)
-	if err := c.mergeStandaloneNEGsPortInfo(service, types.NamespacedName{Namespace: namespace, Name: name}, svcPortInfoMap, &negUsage, networkInfo); err != nil {
-		return utilerrors.NewAggregate([]error{err, bindingErr})
-	}
-	negUsage.StandaloneNeg = len(svcPortInfoMap) - negUsage.IngressNeg
-
-	// Create L4 PortInfo if ILB subsetting is enabled or a NetLB service needs NEG backends.
-	if err := c.mergeVmIpNEGsPortInfo(service, types.NamespacedName{Namespace: namespace, Name: name}, svcPortInfoMap, &negUsage, networkInfo); err != nil {
 		return utilerrors.NewAggregate([]error{err, bindingErr})
 	}
 	if len(svcPortInfoMap) != 0 {
 		c.logger.V(2).Info("Syncing service", "service", key)
-		if !flags.F.EnableIPV6OnlyNEG {
-			if service.Spec.Type != apiv1.ServiceTypeLoadBalancer && isSingleStackIPv6Service(service) {
-				return utilerrors.NewAggregate([]error{fmt.Errorf("NEG is not supported for ipv6 only service (%T)", service), bindingErr})
-			}
-		}
-
 		if err = c.syncNegStatusAnnotation(namespace, name, svcPortInfoMap); err != nil {
 			return utilerrors.NewAggregate([]error{err, bindingErr})
 		}
@@ -877,6 +861,64 @@ func (c *Controller) processNodeTopology() {
 	if c.enableNEGBinding {
 		c.negBindingManager.SyncAllSyncers()
 	}
+}
+
+// initializeDesiredState pre-populates desired NEG ports for all cached
+// Services so GC cannot treat unprocessed Services as orphaned after startup.
+func (c *Controller) initializeDesiredState() {
+	svcPorts := make(map[types.NamespacedName]negtypes.PortInfoMap)
+	for _, obj := range c.serviceLister.List() {
+		service, ok := obj.(*apiv1.Service)
+		if !ok || service == nil {
+			continue
+		}
+		portInfoMap, _, err := c.calculateDesiredPorts(service, false)
+		if err != nil {
+			c.logger.V(2).Info("Skipping service during desired NEG state initialization", "service", klog.KObj(service), "err", err)
+			continue
+		}
+		if len(portInfoMap) > 0 {
+			svcPorts[types.NamespacedName{Namespace: service.Namespace, Name: service.Name}] = portInfoMap
+		}
+	}
+	c.manager.InitializeDesiredState(svcPorts)
+	c.logger.V(2).Info("Initialized desired NEG state", "services", len(svcPorts))
+}
+
+// calculateDesiredPorts computes the desired NEG ports and usage metrics for a
+// Service. When recordEvents is false it skips emitting Kubernetes events.
+func (c *Controller) calculateDesiredPorts(service *apiv1.Service, recordEvents bool) (negtypes.PortInfoMap, metricscollector.NegServiceState, error) {
+	key := utils.ServiceKeyFunc(service.Namespace, service.Name)
+	svcName := types.NamespacedName{Namespace: service.Namespace, Name: service.Name}
+	negUsage := metricscollector.NegServiceState{}
+	svcPortInfoMap := make(negtypes.PortInfoMap)
+
+	networkInfo, err := c.networkResolver.ServiceNetwork(service)
+	if err != nil {
+		return nil, negUsage, err
+	}
+	if err := c.mergeDefaultBackendServicePortInfoMap(key, service, svcPortInfoMap, networkInfo); err != nil {
+		return nil, negUsage, err
+	}
+	if err := c.mergeIngressPortInfo(service, svcName, svcPortInfoMap, networkInfo); err != nil {
+		return nil, negUsage, err
+	}
+	negUsage.IngressNeg = len(svcPortInfoMap)
+	if err := c.mergeStandaloneNEGsPortInfo(service, svcName, svcPortInfoMap, &negUsage, networkInfo); err != nil {
+		return nil, negUsage, err
+	}
+	negUsage.StandaloneNeg = len(svcPortInfoMap) - negUsage.IngressNeg
+
+	// Create L4 PortInfo if ILB subsetting is enabled or a NetLB service needs NEG backends.
+	if err := c.mergeVmIpNEGsPortInfo(service, svcName, svcPortInfoMap, &negUsage, networkInfo, recordEvents); err != nil {
+		return nil, negUsage, err
+	}
+	if len(svcPortInfoMap) != 0 && !flags.F.EnableIPV6OnlyNEG {
+		if service.Spec.Type != apiv1.ServiceTypeLoadBalancer && isSingleStackIPv6Service(service) {
+			return nil, negUsage, fmt.Errorf("NEG is not supported for ipv6 only service (%T)", service)
+		}
+	}
+	return svcPortInfoMap, negUsage, nil
 }
 
 // mergeIngressPortInfo merges Ingress PortInfo into portInfoMap if the service has Enable Ingress annotation.
@@ -953,7 +995,7 @@ func (c *Controller) mergeStandaloneNEGsPortInfo(service *apiv1.Service, name ty
 }
 
 // mergeVmIpNEGsPortInfo merges the PortInfo for ILB, multinet NetLB and NetLB V3 (variant with NEG default) services using GCE_VM_IP NEGs into portInfoMap
-func (c *Controller) mergeVmIpNEGsPortInfo(service *apiv1.Service, name types.NamespacedName, portInfoMap negtypes.PortInfoMap, negUsage *metricscollector.NegServiceState, networkInfo *network.NetworkInfo) error {
+func (c *Controller) mergeVmIpNEGsPortInfo(service *apiv1.Service, name types.NamespacedName, portInfoMap negtypes.PortInfoMap, negUsage *metricscollector.NegServiceState, networkInfo *network.NetworkInfo, recordEvents bool) error {
 	wantsILB, _ := l4annotations.WantsL4ILB(service)
 	wantsStandaloneNEGLB := flags.F.EnableL4StandaloneNEGs && l4annotations.HasLoadBalancerClass(service, l4annotations.StandalonePassthroughNegLoadBalancerClass)
 	needsNEGForILB := c.runL4ForILB && wantsILB
@@ -965,9 +1007,11 @@ func (c *Controller) mergeVmIpNEGsPortInfo(service *apiv1.Service, name types.Na
 	if needsNEGForILB && !utils.HasL4ILBFinalizerV2(service) {
 		msg := fmt.Sprintf("Skip processing NEGs for ILB Service %s/%s because it does not have the %s finalizer set by the L4 controller", service.Namespace, service.Name, common.ILBFinalizerV2)
 		c.logger.Info(msg)
-		// Normal rather than Warning: a missing finalizer is an expected
-		// state, not a failure.
-		c.recorder.Event(service, apiv1.EventTypeNormal, "ProcessServiceSkipped", msg)
+		if recordEvents {
+			// Normal rather than Warning: a missing finalizer is an expected
+			// state, not a failure.
+			c.recorder.Event(service, apiv1.EventTypeNormal, "ProcessServiceSkipped", msg)
+		}
 		return nil
 	}
 
@@ -1000,7 +1044,9 @@ func (c *Controller) mergeVmIpNEGsPortInfo(service *apiv1.Service, name types.Na
 		customName, err := l4annotations.StandaloneNEGName(service)
 		if err != nil {
 			err = l4utils.NewUserError(err)
-			c.recorder.Event(service, apiv1.EventTypeWarning, "InvalidNEGName", err.Error())
+			if recordEvents {
+				c.recorder.Event(service, apiv1.EventTypeWarning, "InvalidNEGName", err.Error())
+			}
 			return err
 		}
 		// A custom name equal to the generated one is treated as the generated name, since the NEG
@@ -1298,6 +1344,10 @@ func (c *Controller) enqueueNodeTopology(obj interface{}) {
 }
 
 func (c *Controller) gc() {
+	if c.readOnlyMode {
+		c.logger.V(3).Info("Skipping NEG garbage collection since NEG controller is in read-only mode")
+		return
+	}
 	if err := c.manager.GC(); err != nil {
 		c.logger.Error(err, "NEG controller garbage collection failed")
 		c.negMetrics.PublishNegControllerErrorCountMetrics(err, true)

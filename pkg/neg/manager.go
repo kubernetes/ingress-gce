@@ -200,6 +200,23 @@ func newSyncerManager(namer negtypes.NetworkEndpointGroupNamer,
 	}
 }
 
+// InitializeDesiredState pre-populates desired NEG ports from existing Services
+// so GC does not delete their NEGs before service workers process them.
+func (manager *syncerManager) InitializeDesiredState(svcPorts map[types.NamespacedName]negtypes.PortInfoMap) {
+	manager.mu.Lock()
+	defer manager.mu.Unlock()
+	for svc, portInfoMap := range svcPorts {
+		if len(portInfoMap) == 0 {
+			continue
+		}
+		key := getServiceKey(svc.Namespace, svc.Name)
+		if _, exists := manager.svcPortMap[key]; exists {
+			continue
+		}
+		manager.svcPortMap[key] = portInfoMap
+	}
+}
+
 // EnsureSyncer starts and stops syncers based on the input service ports. Returns the number of
 // syncers that were successfully created and the number of syncers that failed to be created
 func (manager *syncerManager) EnsureSyncers(namespace, name string, newPorts negtypes.PortInfoMap) (int, int, error) {

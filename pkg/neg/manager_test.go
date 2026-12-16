@@ -3324,3 +3324,120 @@ func TestGCDeletesPreprovisionedL4StandaloneNEGsOnServiceDeletion(t *testing.T) 
 		t.Errorf("expected SvcNEG CR to be deleted by GC, still present: %+v", crs)
 	}
 }
+
+func newTestPortInfoMap(namer negtypes.NetworkEndpointGroupNamer) negtypes.PortInfoMap {
+	return negtypes.NewPortInfoMap(namespace1, name1, types.NewSvcPortTupleSet(negtypes.SvcPortTuple{Port: port1, TargetPort: targetPort1}), namer, false, nil, defaultNetwork)
+}
+
+func shutdownAndWaitForSyncers(t *testing.T, manager *syncerManager) {
+	t.Helper()
+	manager.ShutDown()
+	if err := wait.PollUntilContextTimeout(context2.Background(), 10*time.Millisecond, 5*time.Second, true, func(context2.Context) (bool, error) {
+		manager.mu.Lock()
+		defer manager.mu.Unlock()
+		for _, s := range manager.syncerMap {
+			if !s.IsStopped() || s.IsShuttingDown() {
+				return false, nil
+			}
+		}
+		return true, nil
+	}); err != nil {
+		t.Fatalf("timed out waiting for syncers to stop: %v", err)
+	}
+}
+
+func setupGCNEGAndCR(t *testing.T, manager *syncerManager, ns, svcName, port, negName string, negType negv1beta1.NetworkEndpointType, zones []string) (*v1.Service, *negv1beta1.ServiceNetworkEndpointGroup) {
+	t.Helper()
+	svc := &v1.Service{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: ns,
+			Name:      svcName,
+		},
+	}
+	desc := utils.StandardNEGDescription{
+		ClusterUID:  string(manager.kubeSystemUID),
+		Namespace:   ns,
+		ServiceName: svcName,
+		Port:        port,
+	}.String()
+	cr := &negv1beta1.ServiceNetworkEndpointGroup{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      negName,
+			Namespace: ns,
+			Labels: map[string]string{
+				negtypes.NegCRManagedByKey:   negtypes.NegCRControllerValue,
+				negtypes.NegCRServiceNameKey: svcName,
+				negtypes.NegCRServicePortKey: port,
+			},
+			Finalizers: []string{common.NegFinalizerKey},
+		},
+	}
+	for _, z := range zones {
+		if err := manager.cloud.CreateNetworkEndpointGroup(&composite.NetworkEndpointGroup{
+			Version:             meta.VersionGA,
+			Name:                negName,
+			NetworkEndpointType: string(negType),
+			Description:         desc,
+		}, z, klog.TODO()); err != nil {
+			t.Fatalf("failed to create GCE NEG %s in %s: %v", negName, z, err)
+		}
+		cr.Status.NetworkEndpointGroups = append(cr.Status.NetworkEndpointGroups, negv1beta1.NegObjectReference{
+			SelfLink:            cloud.SelfLink(meta.VersionGA, "mock-project", "networkEndpointGroups", meta.ZonalKey(negName, z)),
+			NetworkEndpointType: negType,
+			State:               negv1beta1.ActiveState,
+		})
+	}
+	if _, err := manager.svcNegClient.NetworkingV1beta1().ServiceNetworkEndpointGroups(ns).Create(context2.Background(), cr, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("failed to create SvcNEG CR %s/%s: %v", ns, negName, err)
+	}
+	manager.svcNegLister.Add(cr)
+	return svc, cr
+}
+
+func TestInitializeDesiredStateAndEnsureSyncers(t *testing.T) {
+	t.Parallel()
+
+	manager, _, _, err := NewTestSyncerManager(fake.NewSimpleClientset())
+	if err != nil {
+		t.Fatalf("failed to create test syncer manager: %v", err)
+	}
+	defer shutdownAndWaitForSyncers(t, manager)
+
+	portMap := newTestPortInfoMap(manager.namer)
+	portInfo := portMap[negtypes.PortInfoMapKey{ServicePort: port1}]
+
+	svc, _ := setupGCNEGAndCR(t, manager, namespace1, name1, fmt.Sprint(port1), portInfo.NegName, negv1beta1.VmIpPortEndpointType, []string{negtypes.TestZone1})
+	manager.serviceLister.Add(svc)
+
+	// Pre-populate desired state before any EnsureSyncers call.
+	manager.InitializeDesiredState(map[apitypes.NamespacedName]negtypes.PortInfoMap{
+		{Namespace: namespace1, Name: name1}: portMap,
+	})
+
+	// GC must not delete the pre-populated NEG or its CR.
+	if err := manager.GC(); err != nil {
+		t.Fatalf("manager.GC() failed: %v", err)
+	}
+	if _, err := manager.cloud.GetNetworkEndpointGroup(portInfo.NegName, negtypes.TestZone1, meta.VersionGA, klog.TODO()); err != nil {
+		t.Fatalf("expected active GCE NEG to survive GC, got err: %v", err)
+	}
+	if _, err := manager.svcNegClient.NetworkingV1beta1().ServiceNetworkEndpointGroups(namespace1).Get(context2.Background(), portInfo.NegName, metav1.GetOptions{}); err != nil {
+		t.Fatalf("expected active SvcNEG CR to survive GC, got err: %v", err)
+	}
+	if len(manager.syncerMap) != 0 {
+		t.Fatalf("expected no syncers before EnsureSyncers, got %d", len(manager.syncerMap))
+	}
+
+	// EnsureSyncers must still create and start the syncer even though svcPortMap already has the port.
+	if _, _, err := manager.EnsureSyncers(namespace1, name1, portMap); err != nil {
+		t.Fatalf("EnsureSyncers() failed: %v", err)
+	}
+	syncerKey := manager.getSyncerKey(namespace1, name1, negtypes.PortInfoMapKey{ServicePort: port1}, portInfo)
+	syncer, ok := manager.syncerMap[syncerKey]
+	if !ok {
+		t.Fatalf("expected syncer %s to be created after EnsureSyncers", syncerKey)
+	}
+	if syncer.IsStopped() {
+		t.Errorf("expected syncer %s to be started after EnsureSyncers", syncerKey)
+	}
+}
