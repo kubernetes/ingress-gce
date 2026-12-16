@@ -896,7 +896,10 @@ func (c *Controller) mergeIngressPortInfo(service *apiv1.Service, name types.Nam
 	// handle NEGs used by ingress
 	if negAnnotation != nil && negAnnotation.NEGEnabledForIngress() {
 		// Only service ports referenced by ingress are synced for NEG
-		ings := getIngressServicesFromStore(c.ingressLister, service)
+		ings, err := getIngressesForService(c.ingressLister, service)
+		if err != nil {
+			return err
+		}
 		ingressSvcPortTuples := gatherPortMappingUsedByIngress(ings, service, c.logger)
 		ingressPortInfoMap := negtypes.NewPortInfoMap(name.Namespace, name.Name, ingressSvcPortTuples, c.namer, true, nil, networkInfo)
 		if err := portInfoMap.Merge(ingressPortInfoMap); err != nil {
@@ -1340,25 +1343,20 @@ func gatherIngressServiceKeys(ing *v1.Ingress) sets.String {
 	return set
 }
 
-func getIngressServicesFromStore(store cache.Store, svc *apiv1.Service) (ings []v1.Ingress) {
-	for _, m := range store.List() {
-		ing := *m.(*v1.Ingress)
-		if ing.Namespace != svc.Namespace {
-			continue
-		}
-
-		if utils.IsGLBCIngress(&ing) {
-			utils.TraverseIngressBackends(&ing, func(id utils.ServicePortID) bool {
-				if id.Service.Name == svc.Name {
-					ings = append(ings, ing)
-					return true
-				}
-				return false
-			})
-		}
-
+// getIngressesForService returns all GLBC Ingresses referencing svc from indexer.
+func getIngressesForService(indexer cache.Indexer, svc *apiv1.Service) ([]v1.Ingress, error) {
+	svcKey := utils.ServiceKeyFunc(svc.Namespace, svc.Name)
+	objs, err := indexer.ByIndex(negtypes.IngressServiceIndex, svcKey)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list ingresses for service %s: %w", svcKey, err)
 	}
-	return
+	ings := make([]v1.Ingress, 0, len(objs))
+	for _, obj := range objs {
+		if ing, ok := obj.(*v1.Ingress); ok {
+			ings = append(ings, *ing)
+		}
+	}
+	return ings, nil
 }
 
 func (c *Controller) negBindingWorker() {
