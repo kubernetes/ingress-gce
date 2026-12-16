@@ -20,7 +20,6 @@ import (
 	"k8s.io/client-go/tools/leaderelection/resourcelock"
 	"k8s.io/ingress-gce/pkg/flags"
 	_ "k8s.io/ingress-gce/pkg/klog"
-	"k8s.io/ingress-gce/pkg/multiproject/common/finalizer"
 	"k8s.io/ingress-gce/pkg/multiproject/common/gce"
 	"k8s.io/ingress-gce/pkg/multiproject/neg"
 	multiprojectinformers "k8s.io/ingress-gce/pkg/multiproject/neg/informerset"
@@ -33,7 +32,10 @@ import (
 	"k8s.io/klog/v2"
 )
 
-const multiProjectLeaderElectionLockName = "ingress-gce-multi-project-lock"
+const (
+	multiProjectLeaderElectionLockName = "ingress-gce-multi-project-lock"
+	ProviderConfigNEGCleanupFinalizer  = "multiproject.networking.gke.io/neg-cleanup"
+)
 
 // StartWithLeaderElection starts the ProviderConfig controller with leader election.
 func StartWithLeaderElection(
@@ -205,7 +207,7 @@ func Start(
 	ctrl := framework.New(
 		dynamicClient,
 		providerConfigInformer,
-		finalizer.ProviderConfigNEGCleanupFinalizer,
+		ProviderConfigNEGCleanupFinalizer,
 		neg.NewFrameworkStarter(negStarter),
 		stopCh,
 	)
