@@ -16,6 +16,30 @@ import (
 	"k8s.io/cloud-provider-gcp/providers/gce"
 )
 
+// ExternalIPv4ToUse determines which IPv4 address the external forwarding rules of the
+// Service should use; see IPv4ToUse for the precedence rules. If no forwarding rule has
+// an IP and the Service specifies none (in its annotations or its spec), the returned
+// IP is "". addressName is the name of the static address when the IP comes from the
+// networking.gke.io/load-balancer-ip-addresses annotation, and "" otherwise.
+//
+// It doesn't reserve or modify any address; HoldExternalIPv4 holds the returned IP.
+func ExternalIPv4ToUse(cloud *gce.Cloud, recorder record.EventRecorder, svc *v1.Service, existingRules []*composite.ForwardingRule) (ip, addressName string, err error) {
+	// External forwarding rules don't use a subnet.
+	const subnet = ""
+	rule := pickForwardingRuleToInferIP(existingRules)
+	return IPv4ToUse(cloud, recorder, svc, rule, subnet)
+}
+
+// pickForwardingRuleToInferIP returns the first forwarding rule with an IP, or nil.
+func pickForwardingRuleToInferIP(existingRules []*composite.ForwardingRule) *composite.ForwardingRule {
+	for _, rule := range existingRules {
+		if rule != nil && rule.IPAddress != "" {
+			return rule
+		}
+	}
+	return nil
+}
+
 // IPv4ToUse determines which IPv4 address needs to be used in the ForwardingRule,
 // address evaluated in the following order:
 //
