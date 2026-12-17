@@ -17,7 +17,7 @@ require (
 	golang.org/x/oauth2 v0.36.0
 	google.golang.org/api v0.293.0
 	gopkg.in/ini.v1 v1.67.3
-	istio.io/api v1.30.9
+	istio.io/api v1.30.10
 	k8s.io/api v0.36.8
 	k8s.io/apiextensions-apiserver v0.36.8
 	k8s.io/apimachinery v0.36.8
