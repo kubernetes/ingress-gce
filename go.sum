@@ -44,8 +44,8 @@ github.com/GoogleCloudPlatform/gke-enterprise-mt v1.0.2 h1:gVKcFYRsOhCcsKSH7fdw8
 github.com/GoogleCloudPlatform/gke-enterprise-mt v1.0.2/go.mod h1:HwtDGGDJtBYxZiWpC1TxIPvkvmI57gi53+Z/ltUvevI=
 github.com/GoogleCloudPlatform/gke-networking-api v0.2.11 h1:U9n3hHMyWvGHO+wiEUxoLHQlqUxU0oARuCHoDZTDxUQ=
 github.com/GoogleCloudPlatform/gke-networking-api v0.2.11/go.mod h1:jC8/IazDeY3D4zTcEsZK6WiwbmqSTYjGNTZqXucxVVU=
-github.com/GoogleCloudPlatform/k8s-cloud-provider v1.35.0 h1:SvXmA79s+vlNlViAh6r+1rNODTOfkmZ7tIUEoTBNvC8=
-github.com/GoogleCloudPlatform/k8s-cloud-provider v1.35.0/go.mod h1:+s19ozAkr5hJxWUFg5YB9XpGhArKdVUmtbItQicBYU0=
+github.com/GoogleCloudPlatform/k8s-cloud-provider v1.35.1-0.20261020180100-7d497f3cc90c h1:5h29G9EG//mV6eO/iuFpsRPoEaVE0CtU0XvgmA7So8M=
+github.com/GoogleCloudPlatform/k8s-cloud-provider v1.35.1-0.20261020180100-7d497f3cc90c/go.mod h1:AaFNMxJKoGZyetXmNfXCdl7d5qI86OqYRqtm283WeaA=
 github.com/Masterminds/semver/v3 v3.5.0 h1:kQceYJfbupGfZOKZQg0kou0DgAKhzDg2NZPAwZ/2OOE=
 github.com/Masterminds/semver/v3 v3.5.0/go.mod h1:4V+yj/TJE1HU9XfppCwVMZq3I84lprf4nC11bSS5beM=
 github.com/MirrexOne/unqueryvet v1.5.4 h1:38QOxShO7JmMWT+eCdDMbcUgGCOeJphVkzzRgyLJgsQ=
