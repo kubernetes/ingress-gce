@@ -572,6 +572,14 @@ func TestDuration(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDynamicCompressionPolicy(t *testing.T) {
+	compositeType := reflect.TypeOf(DynamicCompressionPolicy{})
+	alphaType := reflect.TypeOf(computealpha.DynamicCompressionPolicy{})
+	if err := typeEquality(compositeType, alphaType, true); err != nil {
+		t.Fatal(err)
+	}
+}
 func TestForwardingRule(t *testing.T) {
 	// Use reflection to verify that our composite type contains all the
 	// same fields as the alpha type.
