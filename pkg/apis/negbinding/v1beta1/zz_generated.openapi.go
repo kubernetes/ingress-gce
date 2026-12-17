@@ -135,7 +135,7 @@ func schema_pkg_apis_negbinding_v1beta1_Condition(ref common.ReferenceCallback) 
 						},
 					},
 				},
-				Required: []string{"type", "status", "lastTransitionTime", "reason", "message"},
+				Required: []string{"type", "status", "lastTransitionTime", "reason"},
 			},
 		},
 		Dependencies: []string{
