@@ -328,6 +328,17 @@ func EqualCloudResourceIDs(a, b *cloud.ResourceID) bool {
 	}
 }
 
+// ObjectFromDeleteEvent returns the object of an informer delete event. The
+// informer passes a cache.DeletedFinalStateUnknown when it learns about the
+// delete from a relist; the object it holds is returned then.
+func ObjectFromDeleteEvent[T any](obj interface{}) (T, bool) {
+	if tombstone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
+		obj = tombstone.Obj
+	}
+	typed, ok := obj.(T)
+	return typed, ok
+}
+
 // IsGCEIngress returns true if the Ingress matches the class managed by this
 // controller.
 func IsGCEIngress(ing *networkingv1.Ingress) bool {

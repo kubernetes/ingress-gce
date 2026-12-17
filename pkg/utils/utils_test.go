@@ -35,6 +35,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/cache"
 	"k8s.io/cloud-provider-gcp/providers/gce"
 	"k8s.io/ingress-gce/pkg/annotations"
 	"k8s.io/ingress-gce/pkg/flags"
@@ -518,6 +519,45 @@ func TestTraverseIngressBackends(t *testing.T) {
 
 // Do not run in parallel since modifies global flags
 // TODO(shance): remove l7-ilb flag tests once flag is removed
+func TestObjectFromDeleteEvent(t *testing.T) {
+	ing := &networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Name: "ing", Namespace: "default"}}
+
+	for _, tc := range []struct {
+		desc   string
+		obj    interface{}
+		wantOK bool
+	}{
+		{
+			desc:   "ingress",
+			obj:    ing,
+			wantOK: true,
+		},
+		{
+			desc:   "tombstone with an ingress",
+			obj:    cache.DeletedFinalStateUnknown{Key: "default/ing", Obj: ing},
+			wantOK: true,
+		},
+		{
+			desc: "tombstone with another object",
+			obj:  cache.DeletedFinalStateUnknown{Key: "node", Obj: &api_v1.Node{}},
+		},
+		{
+			desc: "another object",
+			obj:  &api_v1.Node{},
+		},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			got, ok := utils.ObjectFromDeleteEvent[*networkingv1.Ingress](tc.obj)
+			if ok != tc.wantOK {
+				t.Fatalf("ObjectFromDeleteEvent() ok = %v, want %v", ok, tc.wantOK)
+			}
+			if tc.wantOK && got != ing {
+				t.Errorf("ObjectFromDeleteEvent() = %v, want %v", got, ing)
+			}
+		})
+	}
+}
+
 func TestIsGCEIngress(t *testing.T) {
 	var wrongClassName = "wrong-class"
 	testCases := []struct {
