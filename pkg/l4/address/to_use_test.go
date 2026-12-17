@@ -358,3 +358,71 @@ func arrangeIPv6(t *testing.T) *gce.Cloud {
 	}
 	return fakeCloud
 }
+
+func TestIPToUseEquivalentSubnetworkURLs(t *testing.T) {
+	t.Parallel()
+
+	const (
+		selfLinkSubnet = "https://www.googleapis.com/compute/v1/projects/test-proj/regions/us-central1/subnetworks/subnet-a"
+		otherSubnet    = "https://www.googleapis.com/compute/v1/projects/test-proj/regions/us-central1/subnetworks/subnet-b"
+	)
+
+	testCases := []struct {
+		desc            string
+		requestedSubnet string
+		existingSubnet  string
+		wantIPv4        string
+		wantIPv6        string
+	}{
+		{
+			desc:            "relative path matches full selfLink",
+			requestedSubnet: "projects/test-proj/regions/us-central1/subnetworks/subnet-a",
+			existingSubnet:  selfLinkSubnet,
+			wantIPv4:        notReservedIPv4,
+			wantIPv6:        notReservedIPv6,
+		},
+		{
+			desc:            "compute.googleapis.com host matches www.googleapis.com selfLink",
+			requestedSubnet: "https://compute.googleapis.com/compute/v1/projects/test-proj/regions/us-central1/subnetworks/subnet-a",
+			existingSubnet:  selfLinkSubnet,
+			wantIPv4:        notReservedIPv4,
+			wantIPv6:        notReservedIPv6,
+		},
+		{
+			desc:            "different subnetwork resets IP",
+			requestedSubnet: otherSubnet,
+			existingSubnet:  selfLinkSubnet,
+			wantIPv4:        "",
+			wantIPv6:        "",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			t.Parallel()
+			cloudV4, recorder := arrangeIPv4(t)
+			gotV4, nameV4, err := address.IPv4ToUse(cloudV4, recorder, &apiv1.Service{}, &composite.ForwardingRule{
+				Subnetwork: tc.existingSubnet,
+				IPAddress:  notReservedIPv4,
+			}, tc.requestedSubnet)
+			if err != nil {
+				t.Fatalf("IPv4ToUse() err = %v, want nil", err)
+			}
+			if gotV4 != tc.wantIPv4 || nameV4 != "" {
+				t.Errorf("IPv4ToUse() = (%q, %q), want (%q, %q)", gotV4, nameV4, tc.wantIPv4, "")
+			}
+
+			cloudV6 := arrangeIPv6(t)
+			gotV6, nameV6, err := address.IPv6ToUse(cloudV6, &apiv1.Service{}, &composite.ForwardingRule{
+				Subnetwork: tc.existingSubnet,
+				IPAddress:  notReservedIPv6 + "/96",
+			}, tc.requestedSubnet, klog.TODO())
+			if err != nil {
+				t.Fatalf("IPv6ToUse() err = %v, want nil", err)
+			}
+			if gotV6 != tc.wantIPv6 || nameV6 != "" {
+				t.Errorf("IPv6ToUse() = (%q, %q), want (%q, %q)", gotV6, nameV6, tc.wantIPv6, "")
+			}
+		})
+	}
+}

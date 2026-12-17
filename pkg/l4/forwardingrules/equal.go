@@ -2,6 +2,7 @@ package forwardingrules
 
 import (
 	"fmt"
+	"net/netip"
 	"strings"
 
 	"github.com/GoogleCloudPlatform/k8s-cloud-provider/pkg/cloud"
@@ -45,7 +46,8 @@ func EqualIPv6(fr1, fr2 *composite.ForwardingRule) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("EqualIPv6(): failed to parse resource URL from FR, err - %w", err)
 	}
-	return strings.EqualFold(fr1.IPProtocol, fr2.IPProtocol) &&
+	return equalIPv6Addresses(fr1.IPAddress, fr2.IPAddress) &&
+		strings.EqualFold(fr1.IPProtocol, fr2.IPProtocol) &&
 		fr1.LoadBalancingScheme == fr2.LoadBalancingScheme &&
 		equalPorts(fr1.Ports, fr2.Ports, fr1.PortRange, fr2.PortRange) &&
 		utils.EqualCloudResourceIDs(id1, id2) &&
@@ -54,6 +56,27 @@ func EqualIPv6(fr1, fr2 *composite.ForwardingRule) (bool, error) {
 		equalSubnetworks(fr1, fr2) &&
 		fr1.NetworkTier == fr2.NetworkTier &&
 		equalResourcePaths(fr1.IpCollection, fr2.IpCollection), nil
+}
+
+// equalIPv6Addresses reports whether two IPv6 address strings represent the
+// same address. Addresses may carry a CIDR prefix length (GCE returns
+// forwarding rule addresses with "/96", while an expected ILB rule carries a
+// bare IP) and may differ in zero-compression.
+func equalIPv6Addresses(a, b string) bool {
+	if a == b {
+		return true
+	}
+	ipA, prefixA, hasPrefixA := strings.Cut(a, "/")
+	ipB, prefixB, hasPrefixB := strings.Cut(b, "/")
+	if hasPrefixA && hasPrefixB && prefixA != prefixB {
+		return false
+	}
+	addrA, errA := netip.ParseAddr(ipA)
+	addrB, errB := netip.ParseAddr(ipB)
+	if errA != nil || errB != nil {
+		return false
+	}
+	return addrA == addrB
 }
 
 // equalSubnetworks compares the Subnetwork of two forwarding rules.
