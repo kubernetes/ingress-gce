@@ -3,7 +3,7 @@ module k8s.io/ingress-gce
 go 1.27.5
 
 require (
-	github.com/GoogleCloudPlatform/gke-enterprise-mt v1.0.2
+	github.com/GoogleCloudPlatform/gke-enterprise-mt v1.37.13
 	github.com/GoogleCloudPlatform/gke-networking-api v0.2.11
 	github.com/GoogleCloudPlatform/k8s-cloud-provider v1.35.1-0.20261020180100-7d497f3cc90c
 	github.com/go-logr/logr v1.4.4
