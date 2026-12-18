@@ -5171,28 +5171,21 @@ func TestToZoneNetworkEndpointMapDualStackCounts(t *testing.T) {
 	t.Parallel()
 
 	nodeInformer := zonegetter.FakeNodeInformer()
-	for _, n := range []*v1.Node{
-		{
-			ObjectMeta: metav1.ObjectMeta{Name: "instance1"},
+	addNode := func(name, zone, cidr4, cidr6 string) {
+		n := &v1.Node{
+			ObjectMeta: metav1.ObjectMeta{Name: name},
 			Spec: v1.NodeSpec{
-				ProviderID: fmt.Sprintf("gce://foo-project/%s/instance1", negtypes.TestZone1),
-				PodCIDR:    "10.100.1.0/24",
-				PodCIDRs:   []string{"10.100.1.0/24", "2001:db8:1::/64"},
+				ProviderID: fmt.Sprintf("gce://foo-project/%s/%s", zone, name),
+				PodCIDR:    cidr4,
+				PodCIDRs:   []string{cidr4, cidr6},
 			},
-		},
-		{
-			ObjectMeta: metav1.ObjectMeta{Name: "instance2"},
-			Spec: v1.NodeSpec{
-				ProviderID: fmt.Sprintf("gce://foo-project/%s/instance2", negtypes.TestZone2),
-				PodCIDR:    "10.100.2.0/24",
-				PodCIDRs:   []string{"10.100.2.0/24", "2001:db8:2::/64"},
-			},
-		},
-	} {
+		}
 		if err := nodeInformer.GetIndexer().Add(n); err != nil {
-			t.Fatalf("nodeInformer.GetIndexer().Add(%q) failed: %v", n.Name, err)
+			t.Fatalf("nodeInformer.GetIndexer().Add(%q) failed: %v", name, err)
 		}
 	}
+	addNode("instance1", negtypes.TestZone1, "10.100.1.0/24", "2001:db8:1::/64")
+	addNode("instance2", negtypes.TestZone2, "10.100.2.0/24", "2001:db8:2::/64")
 	zoneGetter, err := zonegetter.NewFakeZoneGetter(nodeInformer, zonegetter.FakeNodeTopologyInformer(), defaultTestSubnetURL, false)
 	if err != nil {
 		t.Fatalf("zonegetter.NewFakeZoneGetter() failed: %v", err)
@@ -5251,29 +5244,13 @@ func TestToZoneNetworkEndpointMapDualStackCounts(t *testing.T) {
 	pod2NN := types.NamespacedName{Namespace: testServiceNamespace, Name: "pod2"}
 	podV6OnlyNN := types.NamespacedName{Namespace: testServiceNamespace, Name: "pod-v6only"}
 
-	wantHealthyDS := wantResult{
-		podMap:   negtypes.EndpointPodMap{nePod1DS: pod1NN, nePod2DS: pod2NN},
-		epCount:  negtypes.StateCountMap{negtypes.Total: 2},
-		epsCount: negtypes.StateCountMap{negtypes.Total: 2},
-		merged:   2,
-	}
-	wantDupDiffPods := wantResult{
-		podMap:   negtypes.EndpointPodMap{nePod1DS: pod1NN},
-		epCount:  negtypes.StateCountMap{negtypes.Total: 2, negtypes.Duplicate: 1},
-		epsCount: negtypes.StateCountMap{negtypes.Total: 2, negtypes.Duplicate: 1},
-		merged:   2,
-	}
-	wantDupSamePod := wantResult{
-		podMap:   negtypes.EndpointPodMap{nePod1DS: pod1NN},
-		epCount:  negtypes.StateCountMap{negtypes.Total: 2, negtypes.Duplicate: 1},
-		epsCount: negtypes.StateCountMap{negtypes.Total: 2, negtypes.Duplicate: 1},
-		merged:   1,
-	}
-	wantSingleStack := wantResult{
-		podMap:   negtypes.EndpointPodMap{nePod1V4: pod1NN, nePod2V4: pod2NN},
-		epCount:  negtypes.StateCountMap{negtypes.Total: 2},
-		epsCount: negtypes.StateCountMap{negtypes.Total: 2},
-	}
+	wantHealthyDS := wantResult{podMap: negtypes.EndpointPodMap{nePod1DS: pod1NN, nePod2DS: pod2NN}, epCount: negtypes.StateCountMap{negtypes.Total: 2}, epsCount: negtypes.StateCountMap{negtypes.Total: 2}, merged: 2}
+	wantDupDiffPods := wantResult{podMap: negtypes.EndpointPodMap{nePod1DS: pod1NN}, epCount: negtypes.StateCountMap{negtypes.Total: 2, negtypes.Duplicate: 1}, epsCount: negtypes.StateCountMap{negtypes.Total: 2, negtypes.Duplicate: 1}, merged: 2}
+	wantDupSamePod := wantResult{podMap: negtypes.EndpointPodMap{nePod1DS: pod1NN}, epCount: negtypes.StateCountMap{negtypes.Total: 2, negtypes.Duplicate: 1}, epsCount: negtypes.StateCountMap{negtypes.Total: 2, negtypes.Duplicate: 1}, merged: 1}
+	wantSingleStack := wantResult{podMap: negtypes.EndpointPodMap{nePod1V4: pod1NN, nePod2V4: pod2NN}, epCount: negtypes.StateCountMap{negtypes.Total: 2}, epsCount: negtypes.StateCountMap{negtypes.Total: 2}}
+
+	v4Healthy := makeSlice("eps-v4", discovery.AddressTypeIPv4, makeEP("10.100.1.1", "instance1", "pod1"), makeEP("10.100.2.1", "instance2", "pod2"))
+	v6Healthy := makeSlice("eps-v6", discovery.AddressTypeIPv6, makeEP("2001:db8:1::1", "instance1", "pod1"), makeEP("2001:db8:2::1", "instance2", "pod2"))
 
 	testCases := []struct {
 		name               string
@@ -5283,105 +5260,75 @@ func TestToZoneNetworkEndpointMapDualStackCounts(t *testing.T) {
 		wantDegraded       wantResult
 	}{
 		{
-			name:               "dual_stack_ipv4_then_ipv6",
-			enableDualStackNEG: true,
-			slices: []*discovery.EndpointSlice{
-				makeSlice("eps-v4", discovery.AddressTypeIPv4, makeEP("10.100.1.1", "instance1", "pod1"), makeEP("10.100.2.1", "instance2", "pod2")),
-				makeSlice("eps-v6", discovery.AddressTypeIPv6, makeEP("2001:db8:1::1", "instance1", "pod1"), makeEP("2001:db8:2::1", "instance2", "pod2")),
-			},
-			wantNormal:   wantHealthyDS,
-			wantDegraded: wantHealthyDS,
+			name: "dual_stack_ipv4_then_ipv6", enableDualStackNEG: true,
+			slices: []*discovery.EndpointSlice{v4Healthy, v6Healthy}, wantNormal: wantHealthyDS, wantDegraded: wantHealthyDS,
 		},
 		{
-			name:               "dual_stack_ipv6_then_ipv4",
-			enableDualStackNEG: true,
-			slices: []*discovery.EndpointSlice{
-				makeSlice("eps-v6", discovery.AddressTypeIPv6, makeEP("2001:db8:1::1", "instance1", "pod1"), makeEP("2001:db8:2::1", "instance2", "pod2")),
-				makeSlice("eps-v4", discovery.AddressTypeIPv4, makeEP("10.100.1.1", "instance1", "pod1"), makeEP("10.100.2.1", "instance2", "pod2")),
-			},
-			wantNormal:   wantHealthyDS,
-			wantDegraded: wantHealthyDS,
+			name: "dual_stack_ipv6_then_ipv4", enableDualStackNEG: true,
+			slices: []*discovery.EndpointSlice{v6Healthy, v4Healthy}, wantNormal: wantHealthyDS, wantDegraded: wantHealthyDS,
 		},
 		{
-			name:               "dual_stack_genuine_duplicate_different_pods",
-			enableDualStackNEG: true,
+			name: "dual_stack_genuine_duplicate_different_pods", enableDualStackNEG: true,
 			slices: []*discovery.EndpointSlice{
 				makeSlice("eps-v4", discovery.AddressTypeIPv4, makeEP("10.100.1.1", "instance1", "pod1-dup"), makeEP("10.100.1.1", "instance1", "pod1")),
 				makeSlice("eps-v6", discovery.AddressTypeIPv6, makeEP("2001:db8:1::1", "instance1", "pod1-dup"), makeEP("2001:db8:1::1", "instance1", "pod1")),
 			},
-			wantNormal:   wantDupDiffPods,
-			wantDegraded: wantDupDiffPods,
+			wantNormal: wantDupDiffPods, wantDegraded: wantDupDiffPods,
 		},
 		{
-			name:               "dual_stack_genuine_duplicate_same_pod_in_ipv4",
-			enableDualStackNEG: true,
+			name: "dual_stack_genuine_duplicate_same_pod_in_ipv4", enableDualStackNEG: true,
 			slices: []*discovery.EndpointSlice{
 				makeSlice("eps-v4", discovery.AddressTypeIPv4, makeEP("10.100.1.1", "instance1", "pod1"), makeEP("10.100.1.1", "instance1", "pod1")),
 				makeSlice("eps-v6", discovery.AddressTypeIPv6, makeEP("2001:db8:1::1", "instance1", "pod1")),
 			},
-			wantNormal:   wantDupSamePod,
-			wantDegraded: wantDupSamePod,
+			wantNormal: wantDupSamePod, wantDegraded: wantDupSamePod,
 		},
 		{
-			name:               "dual_stack_genuine_duplicate_same_pod_in_ipv6",
-			enableDualStackNEG: true,
+			name: "dual_stack_genuine_duplicate_same_pod_in_ipv6", enableDualStackNEG: true,
 			slices: []*discovery.EndpointSlice{
 				makeSlice("eps-v4", discovery.AddressTypeIPv4, makeEP("10.100.1.1", "instance1", "pod1")),
 				makeSlice("eps-v6", discovery.AddressTypeIPv6, makeEP("2001:db8:1::1", "instance1", "pod1"), makeEP("2001:db8:1::1", "instance1", "pod1")),
 			},
-			wantNormal:   wantDupSamePod,
-			wantDegraded: wantDupSamePod,
+			wantNormal: wantDupSamePod, wantDegraded: wantDupSamePod,
 		},
 		{
-			name:               "dual_stack_with_ipv6_only_pod",
-			enableDualStackNEG: true,
+			name: "dual_stack_with_ipv6_only_pod", enableDualStackNEG: true,
 			slices: []*discovery.EndpointSlice{
 				makeSlice("eps-v4", discovery.AddressTypeIPv4, makeEP("10.100.1.1", "instance1", "pod1")),
 				makeSlice("eps-v6", discovery.AddressTypeIPv6, makeEP("2001:db8:1::1", "instance1", "pod1"), makeEP("2001:db8:2::9", "instance2", "pod-v6only")),
 			},
-			wantNormal: wantResult{
-				podMap:   negtypes.EndpointPodMap{nePod1DS: pod1NN, nePodV6Only: podV6OnlyNN},
-				epCount:  negtypes.StateCountMap{negtypes.Total: 2},
-				epsCount: negtypes.StateCountMap{negtypes.Total: 2},
-				merged:   1,
-			},
-			wantDegraded: wantResult{
-				podMap:   negtypes.EndpointPodMap{nePod1DS: pod1NN},
-				epCount:  negtypes.StateCountMap{negtypes.Total: 2, negtypes.IPInvalid: 1},
-				epsCount: negtypes.StateCountMap{negtypes.Total: 2, negtypes.IPInvalid: 1},
-				merged:   1,
-			},
+			wantNormal:   wantResult{podMap: negtypes.EndpointPodMap{nePod1DS: pod1NN, nePodV6Only: podV6OnlyNN}, epCount: negtypes.StateCountMap{negtypes.Total: 2}, epsCount: negtypes.StateCountMap{negtypes.Total: 2}, merged: 1},
+			wantDegraded: wantResult{podMap: negtypes.EndpointPodMap{nePod1DS: pod1NN}, epCount: negtypes.StateCountMap{negtypes.Total: 2, negtypes.IPInvalid: 1}, epsCount: negtypes.StateCountMap{negtypes.Total: 2, negtypes.IPInvalid: 1}, merged: 1},
 		},
 		{
-			name:               "dual_stack_degraded_ip_mismatch_counted_once",
-			enableDualStackNEG: true,
+			name: "dual_stack_degraded_ip_mismatch_counted_once", enableDualStackNEG: true,
 			slices: []*discovery.EndpointSlice{
-				makeSlice("eps-v4", discovery.AddressTypeIPv4, makeEP("10.100.1.1", "instance1", "pod1"), makeEP("10.100.2.1", "instance2", "pod2")),
+				v4Healthy,
 				makeSlice("eps-v6", discovery.AddressTypeIPv6, makeEP("2001:db8:1::1", "instance1", "pod1"), makeEP("2001:db8:2::99", "instance2", "pod2")),
 			},
-			wantNormal: wantResult{
-				podMap:   negtypes.EndpointPodMap{nePod1DS: pod1NN, nePod2BadV6: pod2NN},
-				epCount:  negtypes.StateCountMap{negtypes.Total: 2},
-				epsCount: negtypes.StateCountMap{negtypes.Total: 2},
-				merged:   2,
-			},
-			wantDegraded: wantResult{
-				podMap:   negtypes.EndpointPodMap{nePod1DS: pod1NN},
-				epCount:  negtypes.StateCountMap{negtypes.Total: 2, negtypes.IPNotFromPod: 1},
-				epsCount: negtypes.StateCountMap{negtypes.Total: 2, negtypes.IPNotFromPod: 1},
-				merged:   2,
-			},
+			wantNormal:   wantResult{podMap: negtypes.EndpointPodMap{nePod1DS: pod1NN, nePod2BadV6: pod2NN}, epCount: negtypes.StateCountMap{negtypes.Total: 2}, epsCount: negtypes.StateCountMap{negtypes.Total: 2}, merged: 2},
+			wantDegraded: wantResult{podMap: negtypes.EndpointPodMap{nePod1DS: pod1NN}, epCount: negtypes.StateCountMap{negtypes.Total: 2, negtypes.IPNotFromPod: 1}, epsCount: negtypes.StateCountMap{negtypes.Total: 2, negtypes.IPNotFromPod: 1}, merged: 2},
 		},
 		{
-			name:               "single_stack_skips_ipv6_slice",
-			enableDualStackNEG: false,
-			slices: []*discovery.EndpointSlice{
-				makeSlice("eps-v4", discovery.AddressTypeIPv4, makeEP("10.100.1.1", "instance1", "pod1"), makeEP("10.100.2.1", "instance2", "pod2")),
-				makeSlice("eps-v6", discovery.AddressTypeIPv6, makeEP("2001:db8:1::1", "instance1", "pod1"), makeEP("2001:db8:2::1", "instance2", "pod2")),
-			},
-			wantNormal:   wantSingleStack,
-			wantDegraded: wantSingleStack,
+			name: "single_stack_skips_ipv6_slice", enableDualStackNEG: false,
+			slices: []*discovery.EndpointSlice{v4Healthy, v6Healthy}, wantNormal: wantSingleStack, wantDegraded: wantSingleStack,
 		},
+	}
+
+	assertResult := func(t *testing.T, fnName string, got ZoneNetworkEndpointMapResult, want wantResult) {
+		t.Helper()
+		if diff := cmp.Diff(want.podMap, got.EndpointPodMap); diff != "" {
+			t.Errorf("%s EndpointPodMap diff (-want +got):\n%s", fnName, diff)
+		}
+		if diff := cmp.Diff(want.epCount, got.EPCount); diff != "" {
+			t.Errorf("%s EPCount diff (-want +got):\n%s", fnName, diff)
+		}
+		if diff := cmp.Diff(want.epsCount, got.EPSCount); diff != "" {
+			t.Errorf("%s EPSCount diff (-want +got):\n%s", fnName, diff)
+		}
+		if got.MergedDualStackCount != want.merged {
+			t.Errorf("%s MergedDualStackCount = %d, want %d", fnName, got.MergedDualStackCount, want.merged)
+		}
 	}
 
 	for _, tc := range testCases {
@@ -5392,33 +5339,57 @@ func TestToZoneNetworkEndpointMapDualStackCounts(t *testing.T) {
 			if err != nil {
 				t.Fatalf("toZoneNetworkEndpointMap(%s) returned unexpected error: %v", tc.name, err)
 			}
-			if diff := cmp.Diff(tc.wantNormal.podMap, got.EndpointPodMap); diff != "" {
-				t.Errorf("toZoneNetworkEndpointMap(%s) EndpointPodMap diff (-want +got):\n%s", tc.name, diff)
-			}
-			if diff := cmp.Diff(tc.wantNormal.epCount, got.EPCount); diff != "" {
-				t.Errorf("toZoneNetworkEndpointMap(%s) EPCount diff (-want +got):\n%s", tc.name, diff)
-			}
-			if diff := cmp.Diff(tc.wantNormal.epsCount, got.EPSCount); diff != "" {
-				t.Errorf("toZoneNetworkEndpointMap(%s) EPSCount diff (-want +got):\n%s", tc.name, diff)
-			}
-			if got.MergedDualStackCount != tc.wantNormal.merged {
-				t.Errorf("toZoneNetworkEndpointMap(%s) MergedDualStackCount = %d, want %d", tc.name, got.MergedDualStackCount, tc.wantNormal.merged)
-			}
+			assertResult(t, "toZoneNetworkEndpointMap", got, tc.wantNormal)
 
 			gotDegraded := toZoneNetworkEndpointMapDegradedMode(eds, zoneGetter, podLister, nodeInformer.GetIndexer(), serviceLister, "", negtypes.VmIpPortEndpointType, tc.enableDualStackNEG, false, klog.TODO(), testContext.NegMetrics)
-			if diff := cmp.Diff(tc.wantDegraded.podMap, gotDegraded.EndpointPodMap); diff != "" {
-				t.Errorf("toZoneNetworkEndpointMapDegradedMode(%s) EndpointPodMap diff (-want +got):\n%s", tc.name, diff)
-			}
-			if diff := cmp.Diff(tc.wantDegraded.epCount, gotDegraded.EPCount); diff != "" {
-				t.Errorf("toZoneNetworkEndpointMapDegradedMode(%s) EPCount diff (-want +got):\n%s", tc.name, diff)
-			}
-			if diff := cmp.Diff(tc.wantDegraded.epsCount, gotDegraded.EPSCount); diff != "" {
-				t.Errorf("toZoneNetworkEndpointMapDegradedMode(%s) EPSCount diff (-want +got):\n%s", tc.name, diff)
-			}
-			if gotDegraded.MergedDualStackCount != tc.wantDegraded.merged {
-				t.Errorf("toZoneNetworkEndpointMapDegradedMode(%s) MergedDualStackCount = %d, want %d", tc.name, gotDegraded.MergedDualStackCount, tc.wantDegraded.merged)
-			}
+			assertResult(t, "toZoneNetworkEndpointMapDegradedMode", gotDegraded, tc.wantDegraded)
 		})
+	}
+}
+
+func TestDualStackEndpointTracker(t *testing.T) {
+	t.Parallel()
+
+	pod1Ref := &v1.ObjectReference{Namespace: testServiceNamespace, Name: "pod1"}
+	v4 := negtypes.AddressData{AddressType: discovery.AddressTypeIPv4, TargetRef: pod1Ref}
+	v6 := negtypes.AddressData{AddressType: discovery.AddressTypeIPv6, TargetRef: pod1Ref}
+	fqdn := negtypes.AddressData{AddressType: discovery.AddressTypeFQDN, TargetRef: pod1Ref}
+	nilTarget := negtypes.AddressData{AddressType: discovery.AddressTypeIPv4}
+
+	tracker := newDualStackEndpointTracker()
+
+	// Calling isMerged before insert must not mutate tracker state.
+	if tracker.isMerged(v4, "80") || tracker.isMerged(v6, "80") {
+		t.Fatalf("empty tracker reported merged before any insert")
+	}
+	if len(tracker.seen) != 0 {
+		t.Fatalf("isMerged mutated tracker state: seen = %v", tracker.seen)
+	}
+
+	// Non-IP or nil-TargetRef entries are ignored.
+	tracker.insert(fqdn, "80")
+	tracker.insert(nilTarget, "80")
+	if tracker.isMerged(fqdn, "80") || tracker.isMerged(nilTarget, "80") || len(tracker.seen) != 0 {
+		t.Fatalf("non-IP or nil-TargetRef entries should be ignored: seen = %v", tracker.seen)
+	}
+
+	tracker.insert(v4, "80")
+	// Same family is not merged; different port is tracked independently.
+	if tracker.isMerged(v4, "80") {
+		t.Errorf("same-family repeat should not be treated as merged")
+	}
+	if tracker.isMerged(v6, "443") {
+		t.Errorf("different port should not be treated as merged")
+	}
+	// Complementary family reports merged repeatedly without mutating state until insert.
+	if !tracker.isMerged(v6, "80") || !tracker.isMerged(v6, "80") {
+		t.Errorf("complementary family should repeatedly report merged before insert")
+	}
+
+	tracker.insert(v6, "80")
+	// Once both families are recorded, subsequent entries in either family are genuine duplicates.
+	if tracker.isMerged(v6, "80") || tracker.isMerged(v4, "80") {
+		t.Errorf("entries after both families were inserted should not be treated as merged")
 	}
 }
 

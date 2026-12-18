@@ -350,9 +350,14 @@ func toZoneNetworkEndpointMap(eds []negtypes.EndpointsData, zoneGetter *zonegett
 				epLogger.Info("Skipping non IPv4 address")
 				continue
 			}
-			if enableDualStackNEG && dualStackTracker.isMerged(endpointAddress, matchPort) {
-				mergedDualStackCount++
-				continue
+			if enableDualStackNEG {
+				merged := dualStackTracker.isMerged(endpointAddress, matchPort)
+				dualStackTracker.insert(endpointAddress, matchPort)
+				if merged {
+					epLogger.V(3).Info("Skipping dual-stack endpoint already merged from another IP family", "pod", klog.KRef(endpointAddress.TargetRef.Namespace, endpointAddress.TargetRef.Name), "port", matchPort, "addressType", endpointAddress.AddressType)
+					mergedDualStackCount++
+					continue
+				}
 			}
 			globalEPCount[negtypes.Total] += 1
 			negLocation, _, getNegLocationErr := getEndpointZoneSubnet(endpointAddress, zoneGetter, logger)
@@ -523,9 +528,14 @@ func toZoneNetworkEndpointMapDegradedMode(eds []negtypes.EndpointsData, zoneGett
 				epLogger.Info("Skipping non IPv4 address in degraded mode")
 				continue
 			}
-			if enableDualStackNEG && dualStackTracker.isMerged(endpointAddress, matchPort) {
-				mergedDualStackCount++
-				continue
+			if enableDualStackNEG {
+				merged := dualStackTracker.isMerged(endpointAddress, matchPort)
+				dualStackTracker.insert(endpointAddress, matchPort)
+				if merged {
+					epLogger.V(3).Info("Skipping dual-stack endpoint already merged from another IP family in degraded mode", "pod", klog.KRef(endpointAddress.TargetRef.Namespace, endpointAddress.TargetRef.Name), "port", matchPort, "addressType", endpointAddress.AddressType)
+					mergedDualStackCount++
+					continue
+				}
 			}
 			globalEPCount[negtypes.Total] += 1
 			pod, getPodStat, getPodErr := getEndpointPod(endpointAddress, podLister)
@@ -722,30 +732,44 @@ func newDualStackEndpointTracker() *dualStackEndpointTracker {
 	}
 }
 
-// isMerged reports whether endpointAddress is the complementary IP-family entry
-// for a (pod, port) that has already been processed from another IP-family slice.
+// isMerged reports whether another IP family has already been recorded for
+// (pod, port) while endpointAddress's IP family has not. It does not mutate
+// tracker state; callers must call insert afterward so subsequent entries in
+// the same IP family are not treated as merged.
 func (t *dualStackEndpointTracker) isMerged(endpointAddress negtypes.AddressData, port string) bool {
-	if endpointAddress.TargetRef == nil {
+	key, addrType, ok := dualStackTrackerKey(endpointAddress, port)
+	if !ok {
 		return false
+	}
+	seenTypes, exists := t.seen[key]
+	return exists && !seenTypes.Has(addrType)
+}
+
+// insert records that endpointAddress's IP family has been seen for (pod, port).
+func (t *dualStackEndpointTracker) insert(endpointAddress negtypes.AddressData, port string) {
+	key, addrType, ok := dualStackTrackerKey(endpointAddress, port)
+	if !ok {
+		return
+	}
+	if seenTypes, exists := t.seen[key]; exists {
+		seenTypes.Insert(addrType)
+		return
+	}
+	t.seen[key] = sets.New(addrType)
+}
+
+func dualStackTrackerKey(endpointAddress negtypes.AddressData, port string) (dualStackPodKey, discovery.AddressType, bool) {
+	if endpointAddress.TargetRef == nil {
+		return dualStackPodKey{}, "", false
 	}
 	addrType := endpointAddress.AddressType
 	if addrType != discovery.AddressTypeIPv4 && addrType != discovery.AddressTypeIPv6 {
-		return false
+		return dualStackPodKey{}, "", false
 	}
-	key := dualStackPodKey{
+	return dualStackPodKey{
 		pod:  types.NamespacedName{Namespace: endpointAddress.TargetRef.Namespace, Name: endpointAddress.TargetRef.Name},
 		port: port,
-	}
-	seenTypes, ok := t.seen[key]
-	if !ok {
-		t.seen[key] = sets.New(addrType)
-		return false
-	}
-	if seenTypes.Has(addrType) {
-		return false
-	}
-	seenTypes.Insert(addrType)
-	return true
+	}, addrType, true
 }
 
 // podContainsEndpointAddress checks if the given endpoint's IP
