@@ -313,52 +313,91 @@ func NewControllerContext(
 	return context, nil
 }
 
+// TenantL4Informers holds the pre-filtered L4 informers for a single tenant.
+type TenantL4Informers struct {
+	Service          cache.SharedIndexInformer
+	Node             cache.SharedIndexInformer
+	SvcNeg           cache.SharedIndexInformer
+	Network          cache.SharedIndexInformer
+	GKENetworkParams cache.SharedIndexInformer
+	NodeTopology     cache.SharedIndexInformer
+	L4LBConfig       cache.SharedIndexInformer
+}
+
+// TenantL4ControllerContextParams holds the dependencies required to construct
+// a tenant-scoped L4 ControllerContext.
+type TenantL4ControllerContextParams struct {
+	KubeClient          kubernetes.Interface
+	EventRecorderClient kubernetes.Interface
+	Cloud               *gce.Cloud
+	L4Namer             namer.L4ResourcesNamer
+	ZoneGetter          *zonegetter.ZoneGetter
+	L4Metrics           *l4metrics.Collector
+	Informers           TenantL4Informers
+	Config              ControllerContextConfig
+	Logger              klog.Logger
+}
+
+// NewTenantL4ControllerContext constructs a ControllerContext for a single tenant's
+// L4 controllers using pre-filtered L4 informers, a tenant-scoped GCE cloud client
+// and L4ResourcesNamer, and a shared pod-wide L4Metrics collector.
+//
+// Non-L4 informers (Ingress, Pod, EndpointSlice, BackendConfig, FrontendConfig,
+// ServiceAttachment, NEGBinding, Firewall) and InstancePool are intentionally left nil.
+func NewTenantL4ControllerContext(params TenantL4ControllerContextParams) *ControllerContext {
+	logger := params.Logger.WithName("TenantL4ControllerContext")
+
+	ctx := &ControllerContext{
+		KubeClient:               params.KubeClient,
+		EventRecorderClient:      params.EventRecorderClient,
+		Cloud:                    params.Cloud,
+		L4Namer:                  params.L4Namer,
+		ZoneGetter:               params.ZoneGetter,
+		L4Metrics:                params.L4Metrics,
+		ControllerContextConfig:  params.Config,
+		ServiceInformer:          params.Informers.Service,
+		NodeInformer:             params.Informers.Node,
+		SvcNegInformer:           params.Informers.SvcNeg,
+		NetworkInformer:          params.Informers.Network,
+		GKENetworkParamsInformer: params.Informers.GKENetworkParams,
+		NodeTopologyInformer:     params.Informers.NodeTopology,
+		L4LBConfigInformer:       params.Informers.L4LBConfig,
+		recordersManager:         recorders.NewManager(params.EventRecorderClient, logger),
+		logger:                   logger,
+	}
+
+	if flags.F.GKEClusterType == ClusterTypeRegional {
+		ctx.RegionalCluster = true
+	}
+
+	return ctx
+}
+
 func (ctx *ControllerContext) Recorder(ns string) record.EventRecorder {
 	return ctx.recordersManager.Recorder(ns)
 }
 
 // HasSynced returns true if all relevant informers has been synced.
 func (ctx *ControllerContext) HasSynced() bool {
-	funcs := []func() bool{
-		ctx.IngressInformer.HasSynced,
-		ctx.ServiceInformer.HasSynced,
-		ctx.PodInformer.HasSynced,
-		ctx.NodeInformer.HasSynced,
-		ctx.SvcNegInformer.HasSynced,
-		ctx.EndpointSliceInformer.HasSynced,
+	informers := []cache.SharedIndexInformer{
+		ctx.IngressInformer,
+		ctx.ServiceInformer,
+		ctx.PodInformer,
+		ctx.NodeInformer,
+		ctx.SvcNegInformer,
+		ctx.EndpointSliceInformer,
+		ctx.BackendConfigInformer,
+		ctx.FrontendConfigInformer,
+		ctx.L4LBConfigInformer,
+		ctx.SAInformer,
+		ctx.NEGBindingInformer,
+		ctx.NetworkInformer,
+		ctx.GKENetworkParamsInformer,
+		ctx.FirewallInformer,
 	}
 
-	if ctx.BackendConfigInformer != nil {
-		funcs = append(funcs, ctx.BackendConfigInformer.HasSynced)
-	}
-
-	if ctx.FrontendConfigInformer != nil {
-		funcs = append(funcs, ctx.FrontendConfigInformer.HasSynced)
-	}
-
-	if ctx.L4LBConfigInformer != nil {
-		funcs = append(funcs, ctx.L4LBConfigInformer.HasSynced)
-	}
-
-	if ctx.SAInformer != nil {
-		funcs = append(funcs, ctx.SAInformer.HasSynced)
-	}
-	if ctx.NEGBindingInformer != nil {
-		funcs = append(funcs, ctx.NEGBindingInformer.HasSynced)
-	}
-	if ctx.NetworkInformer != nil {
-		funcs = append(funcs, ctx.NetworkInformer.HasSynced)
-	}
-	if ctx.GKENetworkParamsInformer != nil {
-		funcs = append(funcs, ctx.GKENetworkParamsInformer.HasSynced)
-	}
-
-	if ctx.FirewallInformer != nil {
-		funcs = append(funcs, ctx.FirewallInformer.HasSynced)
-	}
-
-	for _, f := range funcs {
-		if !f() {
+	for _, inf := range informers {
+		if inf != nil && !inf.HasSynced() {
 			return false
 		}
 	}
