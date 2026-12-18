@@ -2605,3 +2605,38 @@ func TestHasRBSForwardingRuleMTNamer(t *testing.T) {
 		t.Fatalf("hasRBSForwardingRule() with annotation %q = (%v, %v), want (true, nil)", wantFRName, has, err)
 	}
 }
+
+func TestGarbageCollectRBSNetLBWithNilInstancePool(t *testing.T) {
+	lc := newL4NetLBServiceController()
+	lc.enableNEGSupport = true
+	lc.enableNEGAsDefault = true
+	lc.negLinker = &fakeNEGLinker{}
+	lc.instancePool = nil
+
+	svc := test.NewL4NetLBRBSService(8080)
+	addNetLBService(lc, svc)
+	key, _ := common.KeyFunc(svc)
+
+	if err := lc.sync(key, klog.TODO()); err != nil {
+		t.Fatalf("Failed to provision NetLB service with nil instancePool: %v", err)
+	}
+	svc, err := lc.ctx.KubeClient.CoreV1().Services(svc.Namespace).Get(context.TODO(), svc.Name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("Failed to lookup service %s: %v", svc.Name, err)
+	}
+	verifyNetLBServiceProvisioned(t, svc)
+
+	svc.DeletionTimestamp = &metav1.Time{}
+	updateNetLBService(lc, svc)
+	if err := lc.sync(key, klog.TODO()); err != nil {
+		t.Fatalf("Failed to delete NetLB service with nil instancePool: %v", err)
+	}
+	svc, err = lc.ctx.KubeClient.CoreV1().Services(svc.Namespace).Get(context.TODO(), svc.Name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("Failed to lookup service %s after deletion: %v", svc.Name, err)
+	}
+	verifyNetLBServiceNotProvisioned(t, svc)
+	if len(svc.Finalizers) != 0 {
+		t.Errorf("Expected all finalizers to be removed after deletion, got %v", svc.Finalizers)
+	}
+}
