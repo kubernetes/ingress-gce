@@ -18,6 +18,7 @@ package ratelimit
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"k8s.io/klog/v2"
 	"sync"
@@ -26,6 +27,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/k8s-cloud-provider/pkg/cloud"
+	"github.com/GoogleCloudPlatform/k8s-cloud-provider/pkg/cloud/meta"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/ingress-gce/pkg/flags"
 	clocktesting "k8s.io/utils/clock/testing"
@@ -159,6 +161,39 @@ func TestRateLimitScale(t *testing.T) {
 		t.Errorf("NewGCERateLimiter([]string{%q}, time.Second) = %v, want nil", cfg, err)
 	}
 	// TODO(bowei) -- this does not actually test the parameters were scaled.
+}
+
+func TestGCERateLimiterSaturatedReturnsDeadlineExceeded(t *testing.T) {
+	// Do not call t.Parallel: NewGCERateLimiter reads flags.F.GCERateLimitScale,
+	// which TestRateLimitScale mutates without synchronization.
+	rl, err := NewGCERateLimiter([]string{"beta.Operations.Get,qps,0.01,1"}, 0, klog.TODO())
+	if err != nil {
+		t.Fatalf("NewGCERateLimiter() = %v, want nil", err)
+	}
+	key := &cloud.RateLimitKey{
+		Version:   meta.VersionBeta,
+		Service:   "Operations",
+		Operation: "Get",
+	}
+
+	// Consume the single burst token; the next token is 100s away.
+	if err := rl.Accept(context.Background(), key); err != nil {
+		t.Fatalf("initial Accept() = %v, want nil", err)
+	}
+
+	// k8s-cloud-provider's AcceptRateLimiter recognizes x/time/rate's untyped
+	// "would exceed context deadline" rejection by message. Pin that a real
+	// saturated limiter fails fast before ctx expires and still matches
+	// context.DeadlineExceeded (relied on by callers such as the NEG syncer).
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err = rl.Accept(ctx, key)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("saturated Accept() = %v, want errors.Is(err, context.DeadlineExceeded)", err)
+	}
+	if ctx.Err() != nil {
+		t.Errorf("saturated Accept() waited until context expired (ctx.Err() = %v), want fail-fast rejection", ctx.Err())
+	}
 }
 
 func TestStrategyRateLimiter(t *testing.T) {
