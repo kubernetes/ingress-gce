@@ -553,6 +553,9 @@ func (lc *L4NetLBController) deleteRBSAnnotation(service *v1.Service, svcLogger 
 // It returns an error if the forwarding rule could not be fetched.
 func (lc *L4NetLBController) hasRBSForwardingRule(svc *v1.Service, svcLogger klog.Logger) (bool, error) {
 	frName := utils.LegacyForwardingRuleName(svc)
+	if lc.namer != nil {
+		frName = lc.namer.L4NetLBPrimaryForwardingRule(string(svc.UID))
+	}
 	// to optimize number of api calls, at first, check if forwarding rule exists in annotation
 	if lc.hasForwardingRuleAnnotation(svc, frName) {
 		return true, nil
