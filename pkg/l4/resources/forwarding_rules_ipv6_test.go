@@ -195,7 +195,7 @@ func TestL4EnsureIPv6ForwardingRuleUpdate(t *testing.T) {
 			if tc.namedAddress != nil {
 				fakeGCE.ReserveRegionAddress(tc.namedAddress, fakeGCE.Region())
 			}
-			fr, updated, err := l4.ensureIPv6ForwardingRule(bsLink, gce.ILBOptions{}, tc.existingRule, l4.network.SubnetworkURL, "")
+			fr, updated, err := l4.ensureIPv6ForwardingRule(bsLink, gce.ILBOptions{}, tc.existingRule, l4.network.SubnetworkURL, "", unreservedHolder(""))
 
 			if err != nil && tc.wantErrMsg == "" {
 				t.Errorf("ensureIPv4ForwardingRule() err=%v", err)
@@ -259,7 +259,7 @@ func TestL4EnsureIPv6ForwardingRuleMultinet(t *testing.T) {
 	bsLink := "http://www.googleapis.com/projects/test/regions/us-central1/backendServices/bs1"
 
 	// Act
-	fr, syncStatus, err := l4.ensureIPv6ForwardingRule(bsLink, gce.ILBOptions{}, nil, l4.network.SubnetworkURL, "")
+	fr, syncStatus, err := l4.ensureIPv6ForwardingRule(bsLink, gce.ILBOptions{}, nil, l4.network.SubnetworkURL, "", unreservedHolder(""))
 	if err != nil {
 		t.Fatalf("ensureIPv6ForwardingRule() err=%v, want nil", err)
 	}

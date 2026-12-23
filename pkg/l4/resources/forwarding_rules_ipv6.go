@@ -43,22 +43,31 @@ const (
 	prefix96range = "/96"
 )
 
-func (l4 *L4) ensureIPv6ForwardingRule(bsLink string, options gce.ILBOptions, existingIPv6FwdRule *composite.ForwardingRule, subnetworkURL, ipv6AddressToUse string) (*composite.ForwardingRule, l4utils.ResourceSyncStatus, error) {
+// ensureIPv6ForwardingRule creates the IPv6 forwarding rule of the ILB Service, if it does
+// not exist, and re-creates it if it changed. holder holds ipv6AddressToUse before the rule
+// is created or re-created.
+func (l4 *L4) ensureIPv6ForwardingRule(bsLink string, options gce.ILBOptions, existingIPv6FwdRule *composite.ForwardingRule, subnetworkURL, ipv6AddressToUse string, holder *address.Holder) (*composite.ForwardingRule, l4utils.ResourceSyncStatus, error) {
 	start := time.Now()
 
-	expectedIPv6FwdRule, err := l4.buildExpectedIPv6ForwardingRule(bsLink, options, subnetworkURL, ipv6AddressToUse)
-	if err != nil {
-		return nil, l4utils.ResourceResync, fmt.Errorf("l4.buildExpectedIPv6ForwardingRule(%s, %v, %s, %s) returned error %w, want nil", bsLink, options, subnetworkURL, ipv6AddressToUse, err)
+	build := func(ip string) (*composite.ForwardingRule, error) {
+		fr, err := l4.buildExpectedIPv6ForwardingRule(bsLink, options, subnetworkURL, ip)
+		if err != nil {
+			return nil, fmt.Errorf("l4.buildExpectedIPv6ForwardingRule(%s, %v, %s, %s) returned error %w, want nil", bsLink, options, subnetworkURL, ip, err)
+		}
+		return fr, nil
 	}
-
-	frLogger := l4.svcLogger.WithValues("forwardingRuleName", expectedIPv6FwdRule.Name)
+	frLogger := l4.svcLogger.WithValues("forwardingRuleName", l4.getIPv6FRName())
 	frLogger.V(2).Info("Ensuring internal ipv6 forwarding rule for L4 ILB Service", "backendServiceLink", bsLink)
 	defer func() {
 		frLogger.V(2).Info("Finished ensuring internal ipv6 forwarding rule for L4 ILB Service", "timeTaken", time.Since(start))
 	}()
 
 	if existingIPv6FwdRule != nil {
-		equal, err := forwardingrules.EqualIPv6(existingIPv6FwdRule, expectedIPv6FwdRule)
+		expectedBeforeHold, err := build(ipv6AddressToUse)
+		if err != nil {
+			return nil, l4utils.ResourceResync, err
+		}
+		equal, err := forwardingrules.EqualIPv6(existingIPv6FwdRule, expectedBeforeHold)
 		if err != nil {
 			return existingIPv6FwdRule, l4utils.ResourceResync, err
 		}
@@ -66,8 +75,20 @@ func (l4 *L4) ensureIPv6ForwardingRule(bsLink string, options gce.ILBOptions, ex
 			frLogger.V(2).Info("ensureIPv6ForwardingRule: Skipping update of unchanged ipv6 forwarding rule")
 			return existingIPv6FwdRule, l4utils.ResourceResync, nil
 		}
-		err = l4.deleteChangedIPv6ForwardingRule(existingIPv6FwdRule, expectedIPv6FwdRule)
-		if err != nil {
+	}
+
+	// The forwarding rule is created, or deleted and re-created: hold its IP first, and
+	// build the rule with the held IP (the reservation picks it when ipv6AddressToUse is empty).
+	held, err := holder.Hold()
+	if err != nil {
+		return nil, l4utils.ResourceResync, err
+	}
+	expectedIPv6FwdRule, err := build(held.IP)
+	if err != nil {
+		return nil, l4utils.ResourceResync, err
+	}
+	if existingIPv6FwdRule != nil {
+		if err := l4.deleteChangedIPv6ForwardingRule(existingIPv6FwdRule, expectedIPv6FwdRule); err != nil {
 			return nil, l4utils.ResourceUpdate, err
 		}
 	}
