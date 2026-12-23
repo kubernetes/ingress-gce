@@ -95,9 +95,13 @@ verify: build-dirs
 	if [ "$$git_common_dir" != "$$(pwd -P)/.git" ]; then                   \
 	    set -- -v "$$git_common_dir:$$git_common_dir";                     \
 	fi;                                                                    \
+	# MTU is different in Docker in Docker than in Prow which can lead
+	# random network issues. So we run in --network=host.
+	# https://github.com/kubernetes/test-infra/issues/23741
 	docker run                                                             \
 	    --rm                                                               \
 	    --sig-proxy=true                                                   \
+		--network=host                                                     \
 	    -u "$$(id -u):$$(id -g)"                                           \
 	    -e HOME=/tmp                                                       \
 	    -e GOCACHE=/.cache/go-build                                        \
