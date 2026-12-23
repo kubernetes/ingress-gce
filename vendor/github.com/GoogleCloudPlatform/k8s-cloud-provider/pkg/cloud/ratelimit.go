@@ -18,6 +18,9 @@ package cloud
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"strings"
 	"time"
 )
 
@@ -49,6 +52,19 @@ type acceptor interface {
 	Accept()
 }
 
+// waiter is an optional interface implemented by rate limiters (such as
+// flowcontrol.RateLimiter) that support context-aware waiting and cancel
+// token reservations when ctx is done.
+type waiter interface {
+	Wait(ctx context.Context) error
+}
+
+// waitDeadlineRejection is part of the error that golang.org/x/time/rate returns
+// from Wait when a call cannot be admitted before the context deadline
+// ("rate: Wait(n=1) would exceed context deadline"). That error does not wrap
+// context.DeadlineExceeded, so it is recognized by its message.
+const waitDeadlineRejection = "exceed context deadline"
+
 // AcceptRateLimiter wraps an Acceptor with RateLimiter parameters.
 type AcceptRateLimiter struct {
 	// Acceptor is the underlying rate limiter.
@@ -56,7 +72,31 @@ type AcceptRateLimiter struct {
 }
 
 // Accept wraps an Acceptor and blocks on Accept or context.Done(). Key is ignored.
+// If ctx is already done, Accept returns ctx.Err() without consulting the Acceptor.
+// If Acceptor also implements Wait(context.Context) error, Accept delegates to it
+// directly to avoid leaking goroutines and token reservations when ctx is done.
+//
+// Wait may reject a call immediately when it cannot be admitted before ctx's
+// deadline (for example, rate.Limiter returns "would exceed context deadline").
+// Accept reports that rejection as wrapping context.DeadlineExceeded, the same
+// error callers got when the context expired while waiting, so errors.Is checks
+// on context errors keep working. Other errors from Wait are returned unchanged.
 func (rl *AcceptRateLimiter) Accept(ctx context.Context, _ *RateLimitKey) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	default:
+	}
+	if w, ok := rl.Acceptor.(waiter); ok {
+		err := w.Wait(ctx)
+		if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return err
+		}
+		if _, hasDeadline := ctx.Deadline(); hasDeadline && strings.Contains(err.Error(), waitDeadlineRejection) {
+			return fmt.Errorf("%w: %w", context.DeadlineExceeded, err)
+		}
+		return err
+	}
 	ch := make(chan struct{})
 	go func() {
 		rl.Acceptor.Accept()
