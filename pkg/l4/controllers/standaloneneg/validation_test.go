@@ -30,10 +30,13 @@ import (
 )
 
 func TestValidateForwardingRule(t *testing.T) {
-	ipv4Svc := &v1.Service{Spec: v1.ServiceSpec{IPFamilies: []v1.IPFamily{v1.IPv4Protocol}}}
-	ipv6Svc := &v1.Service{Spec: v1.ServiceSpec{IPFamilies: []v1.IPFamily{v1.IPv6Protocol}}}
-	dualStackSvc := &v1.Service{Spec: v1.ServiceSpec{IPFamilies: []v1.IPFamily{v1.IPv4Protocol, v1.IPv6Protocol}}}
-	defaultSvc := &v1.Service{}
+	// Include both TCP and UDP ports because the test cases below exercise
+	// TCP, UDP, and L3_DEFAULT forwarding rules without explicit ports (AllPorts).
+	defaultPorts := []v1.ServicePort{tcpPort(80), udpPort(53)}
+	ipv4Svc := &v1.Service{Spec: v1.ServiceSpec{IPFamilies: []v1.IPFamily{v1.IPv4Protocol}, Ports: defaultPorts}}
+	ipv6Svc := &v1.Service{Spec: v1.ServiceSpec{IPFamilies: []v1.IPFamily{v1.IPv6Protocol}, Ports: defaultPorts}}
+	dualStackSvc := &v1.Service{Spec: v1.ServiceSpec{IPFamilies: []v1.IPFamily{v1.IPv4Protocol, v1.IPv6Protocol}, Ports: defaultPorts}}
+	defaultSvc := &v1.Service{Spec: v1.ServiceSpec{Ports: defaultPorts}}
 
 	testCases := []struct {
 		desc                   string
@@ -265,7 +268,7 @@ func TestValidateForwardingRule(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.desc, func(t *testing.T) {
-			_, err := validateForwardingRule(tc.svc, tc.fr, tc.frName)
+			_, _, err := validateForwardingRule(tc.svc, tc.fr, tc.frName)
 			if (err != nil) != tc.expectError {
 				t.Errorf("validateForwardingRule() error = %v, expectError = %v", err, tc.expectError)
 			}
@@ -585,6 +588,148 @@ func TestHTTPHealthCheckPort(t *testing.T) {
 			}
 			if gotNotUsable := notUsableReason != ""; gotNotUsable != tc.wantNotUsable {
 				t.Errorf("httpHealthCheckPort() notUsableReason = %q, want not usable = %v", notUsableReason, tc.wantNotUsable)
+			}
+		})
+	}
+}
+
+func TestValidateForwardingRulePorts(t *testing.T) {
+	svcTCP := &v1.Service{Spec: v1.ServiceSpec{Ports: []v1.ServicePort{tcpPort(80), tcpPort(8081)}}}
+	svcDefaultProto := &v1.Service{Spec: v1.ServiceSpec{Ports: []v1.ServicePort{{Port: 80}}}}
+	svcTCPAndUDP := &v1.Service{Spec: v1.ServiceSpec{Ports: []v1.ServicePort{tcpPort(80), udpPort(53)}}}
+	svcRangeFull := &v1.Service{Spec: v1.ServiceSpec{Ports: []v1.ServicePort{tcpPort(8080), tcpPort(8081), tcpPort(8082)}}}
+
+	testCases := []struct {
+		desc        string
+		svc         *v1.Service
+		fr          *composite.ForwardingRule
+		wantWarning string
+		wantError   string
+	}{
+		{
+			desc: "exact single port match",
+			svc:  svcTCP,
+			fr:   &composite.ForwardingRule{IPProtocol: "TCP", Ports: []string{"80"}},
+		},
+		{
+			desc: "empty service protocol defaults to TCP",
+			svc:  svcDefaultProto,
+			fr:   &composite.ForwardingRule{IPProtocol: "TCP", Ports: []string{"80"}},
+		},
+		{
+			desc: "single-port PortRange exact match",
+			svc:  svcTCP,
+			fr:   &composite.ForwardingRule{IPProtocol: "TCP", PortRange: "80-80"},
+		},
+		{
+			desc: "all ports in FR Ports list match",
+			svc:  svcTCP,
+			fr:   &composite.ForwardingRule{IPProtocol: "TCP", Ports: []string{"80", "8081"}},
+		},
+		{
+			desc: "full PortRange covered by service ports has no warning",
+			svc:  svcRangeFull,
+			fr:   &composite.ForwardingRule{IPProtocol: "TCP", PortRange: "8080-8082"},
+		},
+		{
+			desc:        "partial match in Ports emits warning",
+			svc:         svcTCP,
+			fr:          &composite.ForwardingRule{IPProtocol: "TCP", Ports: []string{"8081", "8082"}},
+			wantWarning: "Forwarding rule test-fr (TCP) forwards ports not exposed by the service: 8082",
+		},
+		{
+			desc:        "partial match in PortRange emits warning with raw range",
+			svc:         svcTCP,
+			fr:          &composite.ForwardingRule{IPProtocol: "TCP", PortRange: "8080-8082"},
+			wantWarning: "Forwarding rule test-fr (TCP) forwards ports not exposed by the service: 8080-8082",
+		},
+		{
+			desc:      "no matching ports returns error",
+			svc:       svcTCP,
+			fr:        &composite.ForwardingRule{IPProtocol: "TCP", Ports: []string{"12345"}},
+			wantError: "forwarding rule test-fr (TCP ports 12345) does not match any port of the service",
+		},
+		{
+			desc:      "single-port PortRange mismatch formats as single port",
+			svc:       svcTCP,
+			fr:        &composite.ForwardingRule{IPProtocol: "TCP", PortRange: "12345-12345"},
+			wantError: "forwarding rule test-fr (TCP ports 12345) does not match any port of the service",
+		},
+		{
+			desc:      "protocol mismatch on same port returns error",
+			svc:       svcTCP,
+			fr:        &composite.ForwardingRule{IPProtocol: "UDP", Ports: []string{"80"}},
+			wantError: "forwarding rule test-fr (UDP ports 80) does not match any port of the service",
+		},
+		{
+			desc: "UDP forwarding rule matches UDP service port",
+			svc:  svcTCPAndUDP,
+			fr:   &composite.ForwardingRule{IPProtocol: "UDP", Ports: []string{"53"}},
+		},
+		{
+			desc: "L3_DEFAULT AllPorts matches TCP and UDP service",
+			svc:  svcTCPAndUDP,
+			fr:   &composite.ForwardingRule{IPProtocol: "L3_DEFAULT", AllPorts: true},
+		},
+		{
+			desc: "TCP AllPorts succeeds when service has TCP ports",
+			svc:  svcTCP,
+			fr:   &composite.ForwardingRule{IPProtocol: "TCP", AllPorts: true},
+		},
+		{
+			desc:      "UDP AllPorts fails when service has only TCP ports",
+			svc:       svcTCP,
+			fr:        &composite.ForwardingRule{IPProtocol: "UDP", AllPorts: true},
+			wantError: "forwarding rule test-fr (UDP) does not match any port of the service",
+		},
+		{
+			desc: "empty Ports/PortRange/AllPorts treated as AllPorts",
+			svc:  svcTCP,
+			fr:   &composite.ForwardingRule{IPProtocol: "TCP"},
+		},
+		{
+			desc:      "empty Ports/PortRange/AllPorts fails if no matching protocol ports",
+			svc:       svcTCP,
+			fr:        &composite.ForwardingRule{IPProtocol: "UDP"},
+			wantError: "forwarding rule test-fr (UDP) does not match any port of the service",
+		},
+		{
+			desc:      "invalid port string returns error",
+			svc:       svcTCP,
+			fr:        &composite.ForwardingRule{IPProtocol: "TCP", Ports: []string{"abc"}},
+			wantError: `forwarding rule test-fr has invalid port "abc"`,
+		},
+		{
+			desc:      "port out of range returns error",
+			svc:       svcTCP,
+			fr:        &composite.ForwardingRule{IPProtocol: "TCP", Ports: []string{"70000"}},
+			wantError: `forwarding rule test-fr has invalid port "70000"`,
+		},
+		{
+			desc:      "reversed port range returns error",
+			svc:       svcTCP,
+			fr:        &composite.ForwardingRule{IPProtocol: "TCP", PortRange: "8082-8080"},
+			wantError: `forwarding rule test-fr has invalid port range "8082-8080"`,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			warnings, err := validateForwardingRulePorts(tc.svc, tc.fr, "test-fr")
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+					t.Errorf("validateForwardingRulePorts() error = %v, want substring %q", err, tc.wantError)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("validateForwardingRulePorts() unexpected error = %v", err)
+			}
+			switch {
+			case tc.wantWarning == "" && len(warnings) != 0:
+				t.Errorf("validateForwardingRulePorts() warnings = %v, want none", warnings)
+			case tc.wantWarning != "" && (len(warnings) != 1 || warnings[0].reason != "UnmatchedForwardingRulePorts" || warnings[0].message != tc.wantWarning):
+				t.Errorf("validateForwardingRulePorts() warnings = %v, want UnmatchedForwardingRulePorts %q", warnings, tc.wantWarning)
 			}
 		})
 	}
