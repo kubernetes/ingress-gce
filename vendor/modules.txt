@@ -130,8 +130,8 @@ github.com/GoogleCloudPlatform/gke-networking-api/client/nodetopology/informers/
 github.com/GoogleCloudPlatform/gke-networking-api/client/nodetopology/informers/externalversions/nodetopology
 github.com/GoogleCloudPlatform/gke-networking-api/client/nodetopology/informers/externalversions/nodetopology/v1
 github.com/GoogleCloudPlatform/gke-networking-api/client/nodetopology/listers/nodetopology/v1
-# github.com/GoogleCloudPlatform/k8s-cloud-provider v1.35.0
-## explicit; go 1.26
+# github.com/GoogleCloudPlatform/k8s-cloud-provider v1.36.0
+## explicit; go 1.26.0
 github.com/GoogleCloudPlatform/k8s-cloud-provider/pkg/cloud
 github.com/GoogleCloudPlatform/k8s-cloud-provider/pkg/cloud/filter
 github.com/GoogleCloudPlatform/k8s-cloud-provider/pkg/cloud/meta
