@@ -33,6 +33,7 @@ import (
 
 type syncerCore interface {
 	sync() error
+	resetNeedInit()
 }
 
 // syncer is a NEG syncer skeleton.
@@ -78,18 +79,26 @@ func newSyncer(negSyncerKey negtypes.NegSyncerKey, serviceLister cache.Indexer, 
 }
 
 func (s *syncer) Start() error {
-	s.stateLock.Lock()
-	defer s.stateLock.Unlock()
+	// Release stateLock before calling resetNeedInit to preserve syncLock -> stateLock ordering.
+	syncCh, err := func() (chan any, error) {
+		s.stateLock.Lock()
+		defer s.stateLock.Unlock()
+		if !s.stopped {
+			return nil, fmt.Errorf("NEG syncer for %s is already running", s.NegSyncerKey.String())
+		}
+		if s.shuttingDown {
+			return nil, fmt.Errorf("NEG syncer for %s is shutting down", s.NegSyncerKey.String())
+		}
 
-	if !s.stopped {
-		return fmt.Errorf("NEG syncer for %s is already running", s.NegSyncerKey.String())
-	}
-	if s.shuttingDown {
-		return fmt.Errorf("NEG syncer for %s is shutting down", s.NegSyncerKey.String())
+		s.logger.V(2).Info("Starting NEG syncer for service port", "negSyncerKey", s.NegSyncerKey.String())
+		s.initLocked()
+		return s.syncCh, nil
+	}()
+	if err != nil {
+		return err
 	}
 
-	s.logger.V(2).Info("Starting NEG syncer for service port", "negSyncerKey", s.NegSyncerKey.String())
-	s.initLocked()
+	s.core.resetNeedInit()
 
 	go func() {
 		for {
@@ -120,7 +129,7 @@ func (s *syncer) Start() error {
 			}
 
 			select {
-			case _, open := <-s.syncCh:
+			case _, open := <-syncCh:
 				if !open {
 					s.stateLock.Lock()
 					s.shuttingDown = false

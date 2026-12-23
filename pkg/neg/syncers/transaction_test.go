@@ -8180,3 +8180,86 @@ func TestL4StandaloneNEGPreprovisioningLifecycleAndScaleOut(t *testing.T) {
 		t.Fatalf("step 4: expected zone3 NEG to remain on GCE after removing annotation, got err: %v", err)
 	}
 }
+
+func TestTransactionSyncerRestartResetsNeedInitAndRecreatesMissingNEG(t *testing.T) {
+	t.Parallel()
+
+	fakeGCE := gce.NewFakeGCECloud(test.DefaultTestClusterValues())
+	negtypes.MockNetworkEndpointAPIs(fakeGCE)
+	fakeCloud := negtypes.NewAdapter(fakeGCE, negtypes.NewTestContext().NegMetrics)
+
+	_, ts, err := newTestTransactionSyncer(fakeCloud, negtypes.VmIpPortEndpointType, "")
+	if err != nil {
+		t.Fatalf("failed to initialize transaction syncer: %v", err)
+	}
+	createAndAddMockSvcNEG(t, ts)
+
+	svcNegClient := ts.statusHandler.(*negstatushandler.TestSvcNegStatusHandler).SvcNEGClient()
+	svcNegLister := ts.statusHandler.(*negstatushandler.TestSvcNegStatusHandler).SvcNEGLister()
+
+	waitStopped := func() error {
+		return wait.PollUntilContextTimeout(context.Background(), 20*time.Millisecond, 5*time.Second, true, func(context.Context) (bool, error) {
+			return ts.syncer.IsStopped() && !ts.syncer.IsShuttingDown(), nil
+		})
+	}
+
+	if err := ts.syncer.Start(); err != nil {
+		t.Fatalf("initial Start() failed: %v", err)
+	}
+	defer func() {
+		ts.syncer.Stop()
+		_ = waitStopped()
+	}()
+
+	isNeedInit := func() bool {
+		ts.syncLock.Lock()
+		defer ts.syncLock.Unlock()
+		return ts.needInit
+	}
+
+	// Wait for the initial sync to create the GCE NEG, refresh the lister with
+	// the patched SvcNEG status, and let a follow-up sync clear needInit.
+	if err := wait.PollUntilContextTimeout(context.Background(), 20*time.Millisecond, 5*time.Second, true, func(context.Context) (bool, error) {
+		if _, err := fakeCloud.GetNetworkEndpointGroup(ts.NegName, negtypes.TestZone1, meta.VersionGA, klog.TODO()); err != nil {
+			return false, nil
+		}
+		if cr, err := svcNegClient.NetworkingV1beta1().ServiceNetworkEndpointGroups(ts.Namespace).Get(context.Background(), ts.NegName, metav1.GetOptions{}); err == nil && len(cr.Status.NetworkEndpointGroups) > 0 {
+			svcNegLister.Update(cr)
+		}
+		if isNeedInit() {
+			ts.syncer.Sync()
+			return false, nil
+		}
+		return true, nil
+	}); err != nil {
+		t.Fatalf("timed out waiting for initial NEG creation and needInit=false: %v", err)
+	}
+
+	// Stop the syncer and wait until shutdown finishes.
+	ts.syncer.Stop()
+	if err := waitStopped(); err != nil {
+		t.Fatalf("timed out waiting for syncer to stop: %v", err)
+	}
+
+	// Confirm needInit is false before restart so the test verifies Start() resets it.
+	if isNeedInit() {
+		t.Fatal("expected needInit to be false before restart")
+	}
+
+	// Delete the GCE NEG while the syncer is stopped; SvcNEG status still lists it.
+	if err := fakeCloud.DeleteNetworkEndpointGroup(ts.NegName, negtypes.TestZone1, meta.VersionGA, klog.TODO()); err != nil {
+		t.Fatalf("failed to delete GCE NEG in %s: %v", negtypes.TestZone1, err)
+	}
+
+	// Restart the stopped syncer: needInit must reset and recreate the missing GCE NEG.
+	if err := ts.syncer.Start(); err != nil {
+		t.Fatalf("restart Start() failed: %v", err)
+	}
+
+	if err := wait.PollUntilContextTimeout(context.Background(), 20*time.Millisecond, 5*time.Second, true, func(context.Context) (bool, error) {
+		_, err := fakeCloud.GetNetworkEndpointGroup(ts.NegName, negtypes.TestZone1, meta.VersionGA, klog.TODO())
+		return err == nil, nil
+	}); err != nil {
+		t.Fatalf("expected restarted syncer to recreate missing GCE NEG in %s: %v", negtypes.TestZone1, err)
+	}
+}

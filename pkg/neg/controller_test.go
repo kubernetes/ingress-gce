@@ -28,6 +28,7 @@ import (
 	"time"
 
 	networkv1 "github.com/GoogleCloudPlatform/gke-networking-api/apis/network/v1"
+	"github.com/GoogleCloudPlatform/k8s-cloud-provider/pkg/cloud/meta"
 	"github.com/google/go-cmp/cmp"
 	apiv1 "k8s.io/api/core/v1"
 	v1 "k8s.io/api/core/v1"
@@ -35,6 +36,7 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	utilerrors "k8s.io/apimachinery/pkg/util/errors"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/kubernetes"
@@ -45,6 +47,7 @@ import (
 	"k8s.io/cloud-provider-gcp/providers/gce"
 	"k8s.io/ingress-gce/pkg/annotations"
 	negbindingv1beta1 "k8s.io/ingress-gce/pkg/apis/negbinding/v1beta1"
+	svcnegv1beta1 "k8s.io/ingress-gce/pkg/apis/svcneg/v1beta1"
 	"k8s.io/ingress-gce/pkg/flags"
 	l4annotations "k8s.io/ingress-gce/pkg/l4/annotations"
 	"k8s.io/ingress-gce/pkg/neg/metrics/metricscollector"
@@ -1460,7 +1463,7 @@ func TestMergeVmIpNEGsPortInfo(t *testing.T) {
 			controller.runL4ForILB = tc.runL4ILB
 			portInfoMap := make(negtypes.PortInfoMap)
 			negUsage := metricscollector.NegServiceState{}
-			controller.mergeVmIpNEGsPortInfo(tc.svc, types.NamespacedName{Namespace: tc.svc.Namespace, Name: tc.svc.Name}, portInfoMap, &negUsage, tc.networkInfo)
+			controller.mergeVmIpNEGsPortInfo(tc.svc, types.NamespacedName{Namespace: tc.svc.Namespace, Name: tc.svc.Name}, portInfoMap, &negUsage, tc.networkInfo, true)
 			if tc.wantSvcPortMap == nil && len(portInfoMap) > 0 {
 				t.Errorf("expected no new data in PortInfoMap but got %+v", portInfoMap)
 			}
@@ -1566,7 +1569,7 @@ func TestMergeVmIpNEGsPortInfoCustomStandaloneNEGName(t *testing.T) {
 			flags.F.EnableL4CustomStandaloneNEGNames = tc.enableCustomName
 			portInfoMap := make(negtypes.PortInfoMap)
 			negUsage := metricscollector.NegServiceState{}
-			err := controller.mergeVmIpNEGsPortInfo(tc.svc, types.NamespacedName{Namespace: tc.svc.Namespace, Name: tc.svc.Name}, portInfoMap, &negUsage, defaultNetwork)
+			err := controller.mergeVmIpNEGsPortInfo(tc.svc, types.NamespacedName{Namespace: tc.svc.Namespace, Name: tc.svc.Name}, portInfoMap, &negUsage, defaultNetwork, true)
 			if gotErr := err != nil; gotErr != tc.wantErr {
 				t.Fatalf("mergeVmIpNEGsPortInfo() error = %v, wantErr %v", err, tc.wantErr)
 			}
@@ -1607,7 +1610,7 @@ func TestMergeVmIpNEGsPortInfoILBWithoutFinalizer(t *testing.T) {
 
 	portInfoMap := make(negtypes.PortInfoMap)
 	negUsage := metricscollector.NegServiceState{}
-	if err := controller.mergeVmIpNEGsPortInfo(svc, types.NamespacedName{Namespace: svc.Namespace, Name: svc.Name}, portInfoMap, &negUsage, defaultNetwork); err != nil {
+	if err := controller.mergeVmIpNEGsPortInfo(svc, types.NamespacedName{Namespace: svc.Namespace, Name: svc.Name}, portInfoMap, &negUsage, defaultNetwork, true); err != nil {
 		t.Fatalf("mergeVmIpNEGsPortInfo() returned error: %v", err)
 	}
 
@@ -3571,7 +3574,7 @@ func TestL4StandaloneNEGPreprovisioningController(t *testing.T) {
 
 		portInfoMap := make(negtypes.PortInfoMap)
 		negUsage := metricscollector.NegServiceState{}
-		if err := controller.mergeVmIpNEGsPortInfo(svc, types.NamespacedName{Namespace: svc.Namespace, Name: svc.Name}, portInfoMap, &negUsage, defaultNetwork); err != nil {
+		if err := controller.mergeVmIpNEGsPortInfo(svc, types.NamespacedName{Namespace: svc.Namespace, Name: svc.Name}, portInfoMap, &negUsage, defaultNetwork, true); err != nil {
 			t.Fatalf("mergeVmIpNEGsPortInfo() error = %v", err)
 		}
 		if negUsage.PreprovisionedNeg != 1 {
@@ -3606,7 +3609,7 @@ func TestL4StandaloneNEGPreprovisioningController(t *testing.T) {
 
 		portInfoMap := make(negtypes.PortInfoMap)
 		negUsage := metricscollector.NegServiceState{}
-		if err := controller.mergeVmIpNEGsPortInfo(svc, types.NamespacedName{Namespace: svc.Namespace, Name: svc.Name}, portInfoMap, &negUsage, defaultNetwork); err != nil {
+		if err := controller.mergeVmIpNEGsPortInfo(svc, types.NamespacedName{Namespace: svc.Namespace, Name: svc.Name}, portInfoMap, &negUsage, defaultNetwork, true); err != nil {
 			t.Fatalf("mergeVmIpNEGsPortInfo() error = %v", err)
 		}
 
@@ -3649,7 +3652,7 @@ func TestL4StandaloneNEGPreprovisioningController(t *testing.T) {
 
 		portInfoMap := make(negtypes.PortInfoMap)
 		negUsage := metricscollector.NegServiceState{}
-		if err := controller.mergeVmIpNEGsPortInfo(svc, types.NamespacedName{Namespace: svc.Namespace, Name: svc.Name}, portInfoMap, &negUsage, defaultNetwork); err != nil {
+		if err := controller.mergeVmIpNEGsPortInfo(svc, types.NamespacedName{Namespace: svc.Namespace, Name: svc.Name}, portInfoMap, &negUsage, defaultNetwork, true); err != nil {
 			t.Fatalf("mergeVmIpNEGsPortInfo() error = %v", err)
 		}
 		if negUsage.PreprovisionedNeg != 0 {
@@ -3700,4 +3703,328 @@ func TestL4StandaloneNEGPreprovisioningController(t *testing.T) {
 			t.Errorf("neg-status zones = %v, want %v", negStatus.Zones, sets.List(wantZones))
 		}
 	})
+}
+
+func TestInitializeDesiredStateProtectsActiveServicesFromGC(t *testing.T) {
+	t.Parallel()
+
+	kubeClient := fake.NewSimpleClientset()
+	testContext := negtypes.NewTestContextWithKubeClient(kubeClient)
+	controller, err := newTestControllerWithParamsAndContext(kubeClient, testContext, true, false)
+	if err != nil {
+		t.Fatalf("failed to create test controller: %v", err)
+	}
+	defer controller.stop()
+
+	mgr := controller.manager.(*syncerManager)
+	recorder := record.NewFakeRecorder(10)
+	controller.recorder = recorder
+
+	// 1. Standalone NEG Service.
+	standaloneSvc := &v1.Service{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: testServiceNamespace,
+			Name:      "standalone-svc",
+			Annotations: map[string]string{
+				negannotation.NEGAnnotationKey: `{"exposed_ports":{"80":{}}}`,
+			},
+		},
+		Spec: v1.ServiceSpec{
+			Ports: []v1.ServicePort{{Port: 80, TargetPort: intstr.FromInt(8080)}},
+		},
+	}
+	controller.serviceLister.Add(standaloneSvc)
+	standaloneNegName := controller.namer.NEG(standaloneSvc.Namespace, standaloneSvc.Name, 80)
+
+	// 2. Ingress NEG Service.
+	ingressSvc := &v1.Service{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: testServiceNamespace,
+			Name:      "ingress-svc",
+			Annotations: map[string]string{
+				negannotation.NEGAnnotationKey: `{"ingress":true}`,
+			},
+		},
+		Spec: v1.ServiceSpec{
+			Ports: []v1.ServicePort{{Port: 80, TargetPort: intstr.FromInt(8080)}},
+		},
+	}
+	controller.serviceLister.Add(ingressSvc)
+	controller.ingressLister.Add(&networkingv1.Ingress{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: testServiceNamespace,
+			Name:      "app-ingress",
+		},
+		Spec: networkingv1.IngressSpec{
+			Rules: []networkingv1.IngressRule{{
+				IngressRuleValue: networkingv1.IngressRuleValue{
+					HTTP: &networkingv1.HTTPIngressRuleValue{
+						Paths: []networkingv1.HTTPIngressPath{{
+							Path: "/",
+							Backend: networkingv1.IngressBackend{
+								Service: &networkingv1.IngressServiceBackend{
+									Name: ingressSvc.Name,
+									Port: networkingv1.ServiceBackendPort{Number: 80},
+								},
+							},
+						}},
+					},
+				},
+			}},
+		},
+	})
+	ingressNegName := controller.namer.NEG(ingressSvc.Namespace, ingressSvc.Name, 80)
+
+	// 3. Default backend Service qualified by an L7 ILB Ingress with no DefaultBackend.
+	controller.serviceLister.Add(defaultBackendService)
+	controller.ingressLister.Add(&networkingv1.Ingress{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: testServiceNamespace,
+			Name:      "ilb-ingress",
+			Annotations: map[string]string{
+				annotations.IngressClassKey: annotations.GceL7ILBIngressClass,
+			},
+		},
+	})
+	defaultBackendNegName := controller.namer.NEG(defaultBackendService.Namespace, defaultBackendService.Name, 80)
+
+	// 4. L4 ILB VM_IP Service with v2 finalizer.
+	l4Svc := &v1.Service{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: testServiceNamespace,
+			Name:      "ilb-svc",
+			Annotations: map[string]string{
+				l4annotations.ServiceAnnotationLoadBalancerType: string(l4annotations.LBTypeInternal),
+			},
+			Finalizers: []string{common.ILBFinalizerV2},
+		},
+		Spec: v1.ServiceSpec{
+			Type:  v1.ServiceTypeLoadBalancer,
+			Ports: []v1.ServicePort{{Port: 80, TargetPort: intstr.FromInt(8080)}},
+		},
+	}
+	controller.serviceLister.Add(l4Svc)
+	l4NegName := controller.l4Namer.L4Backend(l4Svc.Namespace, l4Svc.Name)
+
+	// 5. Existing Service without any NEG config (orphaned SvcNEG CR).
+	noNegSvc := &v1.Service{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: testServiceNamespace,
+			Name:      "plain-svc",
+		},
+		Spec: v1.ServiceSpec{
+			Ports: []v1.ServicePort{{Port: 80, TargetPort: intstr.FromInt(8080)}},
+		},
+	}
+	controller.serviceLister.Add(noNegSvc)
+	noNegSvcNegName := controller.namer.NEG(noNegSvc.Namespace, noNegSvc.Name, 80)
+
+	// 6. Deleted Service (not in serviceLister, orphaned SvcNEG CR).
+	deletedSvcNegName := controller.namer.NEG(testServiceNamespace, "deleted-svc", 80)
+
+	// 7. L4 ILB Service without ILBFinalizerV2 (must not be added to desired state or emit events).
+	l4NoFinalizerSvc := &v1.Service{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: testServiceNamespace,
+			Name:      "ilb-svc-no-finalizer",
+			Annotations: map[string]string{
+				l4annotations.ServiceAnnotationLoadBalancerType: string(l4annotations.LBTypeInternal),
+			},
+		},
+		Spec: v1.ServiceSpec{
+			Type:  v1.ServiceTypeLoadBalancer,
+			Ports: []v1.ServicePort{{Port: 80, TargetPort: intstr.FromInt(8080)}},
+		},
+	}
+	controller.serviceLister.Add(l4NoFinalizerSvc)
+
+	type negFixture struct {
+		ns      string
+		svcName string
+		port    string
+		negName string
+		negType svcnegv1beta1.NetworkEndpointType
+		keep    bool
+	}
+	fixtures := []negFixture{
+		{standaloneSvc.Namespace, standaloneSvc.Name, "80", standaloneNegName, svcnegv1beta1.VmIpPortEndpointType, true},
+		{ingressSvc.Namespace, ingressSvc.Name, "80", ingressNegName, svcnegv1beta1.VmIpPortEndpointType, true},
+		{defaultBackendService.Namespace, defaultBackendService.Name, "80", defaultBackendNegName, svcnegv1beta1.VmIpPortEndpointType, true},
+		{l4Svc.Namespace, l4Svc.Name, negtypes.NegCRServicePortVmIp, l4NegName, svcnegv1beta1.VmIpEndpointType, true},
+		{noNegSvc.Namespace, noNegSvc.Name, "80", noNegSvcNegName, svcnegv1beta1.VmIpPortEndpointType, false},
+		{testServiceNamespace, "deleted-svc", "80", deletedSvcNegName, svcnegv1beta1.VmIpPortEndpointType, false},
+	}
+
+	for _, f := range fixtures {
+		setupGCNEGAndCR(t, mgr, f.ns, f.svcName, f.port, f.negName, f.negType, []string{negtypes.TestZone1})
+	}
+
+	// Pre-populate desired state and run GC without processing any Service via serviceWorker.
+	controller.initializeDesiredState()
+	select {
+	case ev := <-recorder.Events:
+		t.Errorf("expected initializeDesiredState() to emit no events, got %q", ev)
+	default:
+	}
+	if _, exists := mgr.svcPortMap[getServiceKey(l4NoFinalizerSvc.Namespace, l4NoFinalizerSvc.Name)]; exists {
+		t.Errorf("expected L4 ILB Service without %s finalizer not to be in desired state", common.ILBFinalizerV2)
+	}
+	controller.gc()
+
+	for _, f := range fixtures {
+		_, gceErr := controller.cloud.GetNetworkEndpointGroup(f.negName, negtypes.TestZone1, meta.VersionGA, klog.TODO())
+		_, crErr := testContext.SvcNegClient.NetworkingV1beta1().ServiceNetworkEndpointGroups(f.ns).Get(context.Background(), f.negName, metav1.GetOptions{})
+		if f.keep {
+			if gceErr != nil {
+				t.Errorf("expected active GCE NEG %s to survive GC, got err: %v", f.negName, gceErr)
+			}
+			if crErr != nil {
+				t.Errorf("expected active SvcNEG CR %s/%s to survive GC, got err: %v", f.ns, f.negName, crErr)
+			}
+		} else {
+			if !utils.IsNotFoundError(gceErr) {
+				t.Errorf("expected orphaned GCE NEG %s to be deleted by GC, got err: %v", f.negName, gceErr)
+			}
+			if crErr == nil {
+				t.Errorf("expected orphaned SvcNEG CR %s/%s to be deleted by GC", f.ns, f.negName)
+			}
+		}
+	}
+}
+
+func TestReadOnlyModeSkipsGC(t *testing.T) {
+	t.Parallel()
+
+	kubeClient := fake.NewSimpleClientset()
+	testContext := negtypes.NewTestContextWithKubeClient(kubeClient)
+	controller, err := newTestControllerWithParamsAndContext(kubeClient, testContext, false, true)
+	if err != nil {
+		t.Fatalf("failed to create read-only test controller: %v", err)
+	}
+	defer controller.stop()
+
+	mgr := controller.manager.(*syncerManager)
+	negName := controller.namer.NEG(testServiceNamespace, "orphan-svc", 80)
+	setupGCNEGAndCR(t, mgr, testServiceNamespace, "orphan-svc", "80", negName, svcnegv1beta1.VmIpPortEndpointType, []string{negtypes.TestZone1})
+
+	controller.gc()
+
+	if _, err := controller.cloud.GetNetworkEndpointGroup(negName, negtypes.TestZone1, meta.VersionGA, klog.TODO()); err != nil {
+		t.Errorf("expected read-only mode to keep GCE NEG, got err: %v", err)
+	}
+	if _, err := testContext.SvcNegClient.NetworkingV1beta1().ServiceNetworkEndpointGroups(testServiceNamespace).Get(context.Background(), negName, metav1.GetOptions{}); err != nil {
+		t.Errorf("expected read-only mode to keep SvcNEG CR, got err: %v", err)
+	}
+}
+
+func TestRunReturnsEarlyWhenStopClosedBeforeSync(t *testing.T) {
+	t.Parallel()
+
+	kubeClient := fake.NewSimpleClientset()
+	testContext := negtypes.NewTestContextWithKubeClient(kubeClient)
+	controller, err := newTestControllerWithParamsAndContext(kubeClient, testContext, false, false)
+	if err != nil {
+		t.Fatalf("failed to create test controller: %v", err)
+	}
+
+	stopCh := make(chan struct{})
+	close(stopCh)
+	controller.stopCh = stopCh
+	controller.hasSynced = func() bool { return false }
+
+	// Add an active Service; Run should exit before initializing desired state.
+	controller.serviceLister.Add(&v1.Service{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: testServiceNamespace,
+			Name:      "svc-before-sync",
+			Annotations: map[string]string{
+				negannotation.NEGAnnotationKey: `{"exposed_ports":{"80":{}}}`,
+			},
+		},
+		Spec: v1.ServiceSpec{
+			Ports: []v1.ServicePort{{Port: 80, TargetPort: intstr.FromInt(8080)}},
+		},
+	})
+
+	done := make(chan struct{})
+	go func() {
+		controller.Run()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Controller.Run() did not return promptly when stopCh was closed before sync")
+	}
+
+	mgr := controller.manager.(*syncerManager)
+	if len(mgr.svcPortMap) != 0 {
+		t.Errorf("expected svcPortMap to stay empty when stopped before sync, got %d entries", len(mgr.svcPortMap))
+	}
+}
+
+func TestHandleErrGCInProgressRequeuesWithoutWarningEvent(t *testing.T) {
+	t.Parallel()
+
+	kubeClient := fake.NewSimpleClientset()
+	controller, err := newTestController(kubeClient)
+	if err != nil {
+		t.Fatalf("failed to create test controller: %v", err)
+	}
+	defer controller.stop()
+
+	recorder := record.NewFakeRecorder(10)
+	controller.recorder = recorder
+
+	svc := &v1.Service{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: testServiceNamespace,
+			Name:      testServiceName,
+		},
+	}
+	controller.serviceLister.Add(svc)
+	key := utils.ServiceKeyFunc(svc.Namespace, svc.Name)
+
+	// Pure errNegGCInProgress (both directly wrapped and inside an Aggregate)
+	// should requeue without emitting a Warning event.
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{
+			name: "wrapped",
+			err:  fmt.Errorf("NEG test-neg: %w", errNegGCInProgress),
+		},
+		{
+			name: "aggregate",
+			err:  utilerrors.NewAggregate([]error{fmt.Errorf("NEG test-neg: %w", errNegGCInProgress)}),
+		},
+	} {
+		controller.serviceQueue.Forget(key)
+		controller.handleErr(tc.err, key)
+		if got := controller.serviceQueue.NumRequeues(key); got <= 0 {
+			t.Errorf("%s: expected key %q to be requeued, got NumRequeues=%d", tc.name, key, got)
+		}
+		select {
+		case ev := <-recorder.Events:
+			t.Fatalf("%s: expected no Warning event for errNegGCInProgress, got %q", tc.name, ev)
+		default:
+		}
+	}
+
+	// Mixed errors (errNegGCInProgress + another error) must still emit a Warning event.
+	mixedErr := utilerrors.NewAggregate([]error{
+		fmt.Errorf("NEG test-neg: %w", errNegGCInProgress),
+		fmt.Errorf("unrelated failure"),
+	})
+	controller.handleErr(mixedErr, key)
+	select {
+	case ev := <-recorder.Events:
+		if !strings.Contains(ev, apiv1.EventTypeWarning) || !strings.Contains(ev, "ProcessServiceFailed") {
+			t.Errorf("got event %q, want Warning ProcessServiceFailed", ev)
+		}
+	default:
+		t.Fatal("expected Warning event for mixed error, got none")
+	}
 }
