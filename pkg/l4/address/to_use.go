@@ -10,6 +10,7 @@ import (
 	"k8s.io/ingress-gce/pkg/composite"
 	"k8s.io/ingress-gce/pkg/l4/annotations"
 	l4utils "k8s.io/ingress-gce/pkg/l4/utils"
+	"k8s.io/ingress-gce/pkg/utils"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/net"
 
@@ -48,7 +49,7 @@ func IPv4ToUse(cloud *gce.Cloud, recorder record.EventRecorder, svc *v1.Service,
 	if fwdRule == nil {
 		return "", "", nil
 	}
-	if requestedSubnet != fwdRule.Subnetwork {
+	if !equalSubnetworks(requestedSubnet, fwdRule.Subnetwork) {
 		// reset ip address since subnet is being changed.
 		return "", "", nil
 	}
@@ -93,7 +94,7 @@ func IPv6ToUse(cloud *gce.Cloud, svc *v1.Service, ipv6FwdRule *composite.Forward
 	// Forwarding rules with an IP collection (BYOIP) take the IP from the collection,
 	// not from the subnet, so a subnet change is irrelevant for them. IP collection
 	// changes are handled by the caller.
-	if ipv6FwdRule.IpCollection == "" && requestedSubnet != ipv6FwdRule.Subnetwork {
+	if ipv6FwdRule.IpCollection == "" && !equalSubnetworks(requestedSubnet, ipv6FwdRule.Subnetwork) {
 		logger.V(2).Info("ipv6AddressToUse: reset IPv6 Address due to changed subnet")
 		return "", "", nil
 	}
@@ -120,4 +121,11 @@ func loadBalancerIPOnIPv6OnlyServiceError(lbIP string) error {
 
 func ipv6AddressWithoutRange(ipv6Address string) string {
 	return strings.Split(ipv6Address, "/")[0]
+}
+
+// equalSubnetworks reports whether two subnetwork references identify the same
+// GCE subnetwork, matching forwardingrules.EqualIPv4/EqualIPv6 when one side is
+// a relative path or uses a different API host than the GCE selfLink.
+func equalSubnetworks(a, b string) bool {
+	return a == b || utils.EqualResourceIDs(a, b)
 }
