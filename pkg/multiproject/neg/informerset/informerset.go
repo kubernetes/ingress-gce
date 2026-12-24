@@ -3,6 +3,7 @@ package informerset
 import (
 	"fmt"
 
+	filteredinformer "github.com/GoogleCloudPlatform/gke-enterprise-mt/pkg/filteredinformer"
 	networkclient "github.com/GoogleCloudPlatform/gke-networking-api/client/network/clientset/versioned"
 	networkinformers "github.com/GoogleCloudPlatform/gke-networking-api/client/network/informers/externalversions"
 	nodetopologyclient "github.com/GoogleCloudPlatform/gke-networking-api/client/nodetopology/clientset/versioned"
@@ -11,7 +12,7 @@ import (
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/cache"
-	"k8s.io/ingress-gce/pkg/multiproject/common/filteredinformer"
+	"k8s.io/ingress-gce/pkg/flags"
 	"k8s.io/ingress-gce/pkg/neg"
 	negbindingclient "k8s.io/ingress-gce/pkg/negbinding/client/clientset/versioned"
 	negbindinginformers "k8s.io/ingress-gce/pkg/negbinding/client/informers/externalversions"
@@ -46,6 +47,10 @@ type InformerSet struct {
 
 	// State tracking
 	started bool
+
+	// filtered holds the ProviderConfig-filtered wrappers created by
+	// FilterByProviderConfig, so Cleanup can remove their event handlers.
+	filtered []*filteredinformer.ProviderConfigFilteredInformer
 }
 
 // NewInformerSet creates and initializes a new InformerSet with all required informers.
@@ -113,7 +118,40 @@ func NewInformerSet(
 		}
 		infSet.NEGBinding = negBindingInformer
 	}
+
+	// Register the ProviderConfig label indexer up front so the filtered
+	// informers created per ProviderConfig can list by index. Indexers can't be
+	// added reliably once the informers are running.
+	for _, inf := range infSet.allInformers() {
+		if err := addProviderConfigIndexer(inf); err != nil {
+			klog.Fatalf("failed to add ProviderConfig indexer: %v", err)
+		}
+	}
 	return infSet
+}
+
+// allInformers returns all non-nil informers in the set.
+func (i *InformerSet) allInformers() []cache.SharedIndexInformer {
+	var all []cache.SharedIndexInformer
+	for _, inf := range []cache.SharedIndexInformer{
+		i.Ingress, i.Service, i.Pod, i.Node, i.EndpointSlice,
+		i.SvcNeg, i.NEGBinding, i.Network, i.GkeNetworkParams, i.NodeTopology,
+	} {
+		if inf != nil {
+			all = append(all, inf)
+		}
+	}
+	return all
+}
+
+// addProviderConfigIndexer registers the ProviderConfig name label indexer on
+// inf if it isn't registered yet.
+func addProviderConfigIndexer(inf cache.SharedIndexInformer) error {
+	key := flags.F.ProviderConfigNameLabelKey
+	if _, ok := inf.GetIndexer().GetIndexers()[key]; ok {
+		return nil
+	}
+	return inf.AddIndexers(cache.Indexers{key: filteredinformer.NewLabelIndexFunc(key)})
 }
 
 // Start starts all informers and waits for their caches to sync.
@@ -176,45 +214,58 @@ func (i *InformerSet) FilterByProviderConfig(providerConfigName string) *Informe
 
 	// Wrap core informers
 	if i.Ingress != nil {
-		filteredInformers.Ingress = newProviderConfigFilteredInformer(i.Ingress, providerConfigName, false)
+		filteredInformers.Ingress = filteredInformers.wrap(i.Ingress, providerConfigName, false)
 	}
 	if i.Service != nil {
-		filteredInformers.Service = newProviderConfigFilteredInformer(i.Service, providerConfigName, false)
+		filteredInformers.Service = filteredInformers.wrap(i.Service, providerConfigName, false)
 	}
 	if i.Pod != nil {
-		filteredInformers.Pod = newProviderConfigFilteredInformer(i.Pod, providerConfigName, false)
+		filteredInformers.Pod = filteredInformers.wrap(i.Pod, providerConfigName, false)
 	}
 	if i.Node != nil {
-		filteredInformers.Node = newProviderConfigFilteredInformer(i.Node, providerConfigName, true)
+		filteredInformers.Node = filteredInformers.wrap(i.Node, providerConfigName, true)
 	}
 	if i.EndpointSlice != nil {
-		filteredInformers.EndpointSlice = newProviderConfigFilteredInformer(i.EndpointSlice, providerConfigName, false)
+		filteredInformers.EndpointSlice = filteredInformers.wrap(i.EndpointSlice, providerConfigName, false)
 	}
 
 	// Wrap optional informers
 	if i.SvcNeg != nil {
-		filteredInformers.SvcNeg = newProviderConfigFilteredInformer(i.SvcNeg, providerConfigName, false)
+		filteredInformers.SvcNeg = filteredInformers.wrap(i.SvcNeg, providerConfigName, false)
 	}
 	if i.Network != nil {
-		filteredInformers.Network = newProviderConfigFilteredInformer(i.Network, providerConfigName, false)
+		filteredInformers.Network = filteredInformers.wrap(i.Network, providerConfigName, false)
 	}
 	if i.GkeNetworkParams != nil {
-		filteredInformers.GkeNetworkParams = newProviderConfigFilteredInformer(i.GkeNetworkParams, providerConfigName, false)
+		filteredInformers.GkeNetworkParams = filteredInformers.wrap(i.GkeNetworkParams, providerConfigName, false)
 	}
 	if i.NodeTopology != nil {
-		filteredInformers.NodeTopology = newProviderConfigFilteredInformer(i.NodeTopology, providerConfigName, false)
+		filteredInformers.NodeTopology = filteredInformers.wrap(i.NodeTopology, providerConfigName, false)
 	}
 	if i.NEGBinding != nil {
-		filteredInformers.NEGBinding = newProviderConfigFilteredInformer(i.NEGBinding, providerConfigName, false)
+		filteredInformers.NEGBinding = filteredInformers.wrap(i.NEGBinding, providerConfigName, false)
 	}
 
 	return filteredInformers
 }
 
-// newProviderConfigFilteredInformer wraps an informer with a provider config filter.
-// The filtered informer shares the same underlying cache and indexers.
-func newProviderConfigFilteredInformer(informer cache.SharedIndexInformer, providerConfigName string, allowMissing bool) cache.SharedIndexInformer {
-	return filteredinformer.NewProviderConfigFilteredInformer(informer, providerConfigName, allowMissing)
+// wrap wraps informer with a ProviderConfig filter from gke-enterprise-mt and
+// records it for Cleanup. The filtered informer shares the same underlying
+// cache and indexers.
+func (i *InformerSet) wrap(informer cache.SharedIndexInformer, providerConfigName string, allowMissing bool) cache.SharedIndexInformer {
+	f := filteredinformer.NewFilteredInformer(informer, flags.F.ProviderConfigNameLabelKey, providerConfigName, allowMissing)
+	i.filtered = append(i.filtered, f)
+	return f
+}
+
+// Cleanup removes the event handlers registered through the filtered informers
+// of a set returned by FilterByProviderConfig, so the shared informers stop
+// delivering events to a stopped ProviderConfig's controllers. It is safe to
+// call more than once.
+func (i *InformerSet) Cleanup() {
+	for _, f := range i.filtered {
+		f.Cleanup()
+	}
 }
 
 // CombinedHasSynced returns a function that checks if all informers have synced.
