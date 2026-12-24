@@ -131,7 +131,7 @@ func TestStartNEGController_StopJoin(t *testing.T) {
 				if err != nil {
 					t.Fatalf("StartNEGController: %v", err)
 				}
-				defer mtmetrics.DefaultMultiGatherer.Unregister(pc.Name)
+				defer mtmetrics.CleanupTenant(pc.Name)
 				close(providerStop)
 			} else {
 				// Use a dedicated join channel so informers keep running.
@@ -142,7 +142,7 @@ func TestStartNEGController_StopJoin(t *testing.T) {
 				if err != nil {
 					t.Fatalf("StartNEGController (2): %v", err)
 				}
-				defer mtmetrics.DefaultMultiGatherer.Unregister("pc-2")
+				defer mtmetrics.CleanupTenant("pc-2")
 				close(js)
 				defer close(providerStop) // safe if already closed
 			}
@@ -200,23 +200,64 @@ func TestStartNEGController_NilSvcNegClientErrors(t *testing.T) {
 		t.Fatalf("create fake cloud: %v", err)
 	}
 
+	defer mtmetrics.CleanupTenant(pc.Name)
+
+	// Pre-populate the shared factory for pc.Name (simulating another caller such as
+	// the ProviderConfig lifecycle framework) so we can verify that a startup error
+	// in StartNEGController does not close or unregister the shared factory.
+	sharedFactory := mtmetrics.GetOrCreateFactory(pc.Name)
+	preExistingGauge, err := sharedFactory.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "test_startup_err_shared_gauge",
+		Help: "Test gauge verifying startup errors do not close the shared tenant factory.",
+	}, []string{"controller"})
+	if err != nil {
+		t.Fatalf("failed to create test gauge on shared factory: %v", err)
+	}
+	preExistingGauge.WithLabelValues("neg").Set(1)
+
 	// newNEGController remains default (neg.NewController), which errors when svcNegClient is nil
 	ch, err := StartNEGController(informers, kubeClient, kubeClient, nil /* svcneg */, negBindingClient, networkclient.Interface(nil), nodetopologyclient.Interface(nil), kubeSystemUID, rootNamer, l4Namer, lpCfg, cloud, globalStop, logger, pc)
 	if err == nil {
 		t.Fatalf("expected error from StartNEGController when svcNegClient is nil, got nil and channel=%v", ch)
 	}
 
-	// Verify that tenant was not registered in DefaultMultiGatherer when controller creation failed
-	if regErr := mtmetrics.DefaultMultiGatherer.Register(pc.Name, prometheus.NewRegistry()); regErr != nil {
-		t.Fatalf("expected tenant %q not to be registered in DefaultMultiGatherer after controller creation failure, got: %v", pc.Name, regErr)
+	// Verify that the shared factory remains open and registered (cleanup is owned by
+	// the framework's ForceCleanupTenant, not StartNEGController's error path).
+	preExistingGauge.WithLabelValues("neg").Set(2)
+	gatherer, ok := mtmetrics.DefaultMultiGatherer.(prometheus.Gatherer)
+	if !ok {
+		t.Fatalf("DefaultMultiGatherer does not implement prometheus.Gatherer")
 	}
-	mtmetrics.DefaultMultiGatherer.Unregister(pc.Name)
+	mfs, err := gatherer.Gather()
+	if err != nil {
+		t.Fatalf("DefaultMultiGatherer.Gather() failed: %v", err)
+	}
+	var gotVal float64
+	found := false
+	for _, mf := range mfs {
+		if mf.GetName() != "test_startup_err_shared_gauge" {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			for _, lp := range m.GetLabel() {
+				if lp.GetName() == "tenant_uid" && lp.GetValue() == pc.Name {
+					gotVal = m.GetGauge().GetValue()
+					found = true
+				}
+			}
+		}
+	}
+	if !found || gotVal != 2 {
+		t.Fatalf("expected test_startup_err_shared_gauge for tenant %q to remain active with value 2 after startup error, got found=%v value=%v", pc.Name, found, gotVal)
+	}
 }
 
-// TestStartNEGController_DefensiveUnregisterOnRapidRestart verifies that
-// StartNEGController defensively unregisters any prior registration for the same
-// tenant UID before re-registering in DefaultMultiGatherer.
-func TestStartNEGController_DefensiveUnregisterOnRapidRestart(t *testing.T) {
+// TestStartNEGController_SharedFactoryAndRestart verifies that StartNEGController
+// shares the per-tenant factory from mtmetrics.GetOrCreateFactory with other callers
+// (such as the ProviderConfig lifecycle framework) and that stopping an old
+// controller asynchronously does not close or unregister the shared factory for a
+// rapidly restarted controller for the same tenantUID.
+func TestStartNEGController_SharedFactoryAndRestart(t *testing.T) {
 	t.Parallel()
 
 	logger, _ := ktesting.NewTestContext(t)
@@ -264,16 +305,81 @@ func TestStartNEGController_DefensiveUnregisterOnRapidRestart(t *testing.T) {
 	}
 
 	tenantUID := "tenant-rapid-restart"
-	defer mtmetrics.DefaultMultiGatherer.Unregister(tenantUID)
+	defer mtmetrics.CleanupTenant(tenantUID)
 
-	// Pre-register the tenant in DefaultMultiGatherer (simulating previous instance still registered)
-	dummyReg := prometheus.NewRegistry()
-	if err := mtmetrics.DefaultMultiGatherer.Register(tenantUID, dummyReg); err != nil {
-		t.Fatalf("failed to pre-register dummy tenant: %v", err)
+	gatherer, ok := mtmetrics.DefaultMultiGatherer.(prometheus.Gatherer)
+	if !ok {
+		t.Fatalf("DefaultMultiGatherer does not implement prometheus.Gatherer")
+	}
+	sharedMetricValue := func() (float64, bool, error) {
+		mfs, err := gatherer.Gather()
+		if err != nil {
+			return 0, false, err
+		}
+		for _, mf := range mfs {
+			if mf.GetName() != "test_shared_factory_gauge" {
+				continue
+			}
+			for _, m := range mf.GetMetric() {
+				for _, lp := range m.GetLabel() {
+					if lp.GetName() == "tenant_uid" && lp.GetValue() == tenantUID {
+						return m.GetGauge().GetValue(), true, nil
+					}
+				}
+			}
+		}
+		return 0, false, nil
 	}
 
-	// Calling StartNEGController should defensively unregister and succeed without "already registered" error
+	// Pre-populate the shared factory via GetOrCreateFactory (simulating the
+	// ProviderConfig lifecycle framework registering a gauge before or after start).
+	sharedFactory := mtmetrics.GetOrCreateFactory(tenantUID)
+	testGauge, err := sharedFactory.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "test_shared_factory_gauge",
+		Help: "Test gauge verifying StartNEGController shares the tenant factory.",
+	}, []string{"controller"})
+	if err != nil {
+		t.Fatalf("failed to create test gauge on shared factory: %v", err)
+	}
+	testGauge.WithLabelValues("neg").Set(1)
+
 	stopCh, err := StartNEGController(
+		informers,
+		kubeClient,
+		kubeClient,
+		svcNegClient,
+		negBindingClient,
+		networkclient.Interface(nil),
+		nodetopologyclient.Interface(nil),
+		kubeSystemUID,
+		rootNamer,
+		l4Namer,
+		lpCfg,
+		cloud,
+		globalStop,
+		logger,
+		pc,
+	)
+	if err != nil {
+		t.Fatalf("StartNEGController failed with existing shared factory: %v", err)
+	}
+
+	// Verify the pre-existing metric on the shared factory is still gathered
+	// (StartNEGController must not replace or unregister the shared registry).
+	val, found, err := sharedMetricValue()
+	if err != nil {
+		t.Fatalf("DefaultMultiGatherer.Gather() failed: %v", err)
+	}
+	if !found || val != 1 {
+		t.Fatalf("expected test_shared_factory_gauge for tenant %q to have value 1 after StartNEGController, got found=%v value=%v", tenantUID, found, val)
+	}
+
+	// Simulate rapid delete/recreate: close the old controller's stop channel and
+	// immediately start a new controller for the same tenantUID without waiting
+	// for the old stop goroutine. The old stop goroutine must not close or
+	// unregister the shared factory out from under the new controller.
+	close(stopCh)
+	stopCh2, err := StartNEGController(
 		informers,
 		kubeClient,
 		kubeClient,
@@ -293,5 +399,29 @@ func TestStartNEGController_DefensiveUnregisterOnRapidRestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StartNEGController failed on rapid restart: %v", err)
 	}
-	close(stopCh)
+
+	// Give the first controller's stop goroutine time to finish, then confirm the
+	// shared factory and its metrics are still active in DefaultMultiGatherer and
+	// still accept gauge updates.
+	time.Sleep(100 * time.Millisecond)
+	testGauge.WithLabelValues("neg").Set(2)
+	val, found, err = sharedMetricValue()
+	if err != nil {
+		t.Fatalf("DefaultMultiGatherer.Gather() failed after rapid restart: %v", err)
+	}
+	if !found || val != 2 {
+		t.Fatalf("expected test_shared_factory_gauge for tenant %q to remain active with value 2 after rapid stop/restart, got found=%v value=%v", tenantUID, found, val)
+	}
+
+	close(stopCh2)
+
+	// Simulate framework's ForceCleanupTenant on ProviderConfig deletion and verify cleanup.
+	mtmetrics.CleanupTenant(tenantUID)
+	_, found, err = sharedMetricValue()
+	if err != nil {
+		t.Fatalf("DefaultMultiGatherer.Gather() failed after CleanupTenant: %v", err)
+	}
+	if found {
+		t.Fatalf("expected test_shared_factory_gauge for tenant %q to be removed after CleanupTenant", tenantUID)
+	}
 }
