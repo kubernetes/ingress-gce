@@ -196,6 +196,17 @@ func (namer *L4Namer) L4ForwardingRule(namespace, name, protocol string) string 
 	}, "-")
 }
 
+// L4NetLBPrimaryForwardingRule returns the legacy primary NetLB forwarding rule
+// name matching cloudprovider.DefaultLoadBalancerName ("a" + hyphen-stripped
+// service UID, truncated to 32 bytes).
+func (namer *L4Namer) L4NetLBPrimaryForwardingRule(serviceUID string) string {
+	ret := "a" + strings.ReplaceAll(serviceUID, "-", "")
+	if len(ret) > 32 {
+		ret = ret[:32]
+	}
+	return ret
+}
+
 // L4NetLBForwardingRule returns the name of the L4NetLB forwarding rule based on the service's name, namespace and protocol.
 // Since there can be multiple Forwarding Rules for a single service we use additional num.
 // Naming convention:
