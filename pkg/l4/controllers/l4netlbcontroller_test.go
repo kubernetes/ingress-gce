@@ -2554,3 +2554,89 @@ func TestEnsureReadOnlyModeDoesNotProvision(t *testing.T) {
 		})
 	}
 }
+
+func TestHasRBSForwardingRuleMTNamer(t *testing.T) {
+	t.Parallel()
+	vals := gce.DefaultTestClusterValues()
+	fakeGCE := gce.NewFakeGCECloud(vals)
+	mtNamer := namer.NewL4MTNamer("tenant-uid-rbs-1", nil, klog.TODO())
+
+	frProvider := forwardingrules.New(fakeGCE, meta.VersionGA, meta.Regional, klog.TODO())
+	lc := &L4NetLBController{
+		namer:           mtNamer,
+		forwardingRules: frProvider,
+	}
+
+	svc := &v1.Service{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: testServiceNamespace,
+			Name:      "mt-netlb-svc",
+			UID:       "12345678-1234-1234-1234-1234567890ab",
+		},
+	}
+	wantFRName := mtNamer.L4NetLBPrimaryForwardingRule(string(svc.UID))
+
+	// Without rule in GCE or annotation, returns false.
+	has, err := lc.hasRBSForwardingRule(svc, klog.TODO())
+	if err != nil || has {
+		t.Fatalf("hasRBSForwardingRule() before create = (%v, %v), want (false, nil)", has, err)
+	}
+
+	// Create RBS forwarding rule with gk3-mt1- name in GCE; controller must detect it.
+	if err := frProvider.Create(&composite.ForwardingRule{
+		Name:                wantFRName,
+		LoadBalancingScheme: string(cloud.SchemeExternal),
+		BackendService:      "projects/test/regions/us-central1/backendServices/bs",
+	}); err != nil {
+		t.Fatalf("failed to create forwarding rule: %v", err)
+	}
+	has, err = lc.hasRBSForwardingRule(svc, klog.TODO())
+	if err != nil || !has {
+		t.Fatalf("hasRBSForwardingRule() with GCE rule %q = (%v, %v), want (true, nil)", wantFRName, has, err)
+	}
+
+	// Annotation shortcut matches the gk3-mt1- name without needing GCE lookup.
+	if err := frProvider.Delete(wantFRName); err != nil {
+		t.Fatalf("failed to delete forwarding rule: %v", err)
+	}
+	svc.Annotations = map[string]string{annotations.TCPForwardingRuleKey: wantFRName}
+	has, err = lc.hasRBSForwardingRule(svc, klog.TODO())
+	if err != nil || !has {
+		t.Fatalf("hasRBSForwardingRule() with annotation %q = (%v, %v), want (true, nil)", wantFRName, has, err)
+	}
+}
+
+func TestGarbageCollectRBSNetLBWithNilInstancePool(t *testing.T) {
+	lc := newL4NetLBServiceController()
+	lc.enableNEGSupport = true
+	lc.enableNEGAsDefault = true
+	lc.negLinker = &fakeNEGLinker{}
+	lc.instancePool = nil
+
+	svc := test.NewL4NetLBRBSService(8080)
+	addNetLBService(lc, svc)
+	key, _ := common.KeyFunc(svc)
+
+	if err := lc.sync(key, klog.TODO()); err != nil {
+		t.Fatalf("Failed to provision NetLB service with nil instancePool: %v", err)
+	}
+	svc, err := lc.ctx.KubeClient.CoreV1().Services(svc.Namespace).Get(context.TODO(), svc.Name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("Failed to lookup service %s: %v", svc.Name, err)
+	}
+	verifyNetLBServiceProvisioned(t, svc)
+
+	svc.DeletionTimestamp = &metav1.Time{}
+	updateNetLBService(lc, svc)
+	if err := lc.sync(key, klog.TODO()); err != nil {
+		t.Fatalf("Failed to delete NetLB service with nil instancePool: %v", err)
+	}
+	svc, err = lc.ctx.KubeClient.CoreV1().Services(svc.Namespace).Get(context.TODO(), svc.Name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("Failed to lookup service %s after deletion: %v", svc.Name, err)
+	}
+	verifyNetLBServiceNotProvisioned(t, svc)
+	if len(svc.Finalizers) != 0 {
+		t.Errorf("Expected all finalizers to be removed after deletion, got %v", svc.Finalizers)
+	}
+}

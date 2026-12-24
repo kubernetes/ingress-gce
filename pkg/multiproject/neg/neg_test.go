@@ -1,6 +1,7 @@
 package neg
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -29,6 +30,7 @@ import (
 	svcnegfake "k8s.io/ingress-gce/pkg/svcneg/client/clientset/versioned/fake"
 	"k8s.io/ingress-gce/pkg/test"
 	"k8s.io/ingress-gce/pkg/utils"
+	"k8s.io/ingress-gce/pkg/utils/common"
 	"k8s.io/ingress-gce/pkg/utils/namer"
 	"k8s.io/ingress-gce/pkg/utils/zonegetter"
 	klog "k8s.io/klog/v2"
@@ -294,4 +296,120 @@ func TestStartNEGController_DefensiveUnregisterOnRapidRestart(t *testing.T) {
 		t.Fatalf("StartNEGController failed on rapid restart: %v", err)
 	}
 	close(stopCh)
+}
+
+func TestNEGControllerStarter_UsesPerTenantL4MTNamer(t *testing.T) {
+	logger := klog.TODO()
+	kubeClient := k8sfake.NewSimpleClientset()
+	svcNegClient := svcnegfake.NewSimpleClientset()
+	negBindingClient := negbindingfake.NewSimpleClientset()
+	informers := multiprojectinformers.NewInformerSet(kubeClient, svcNegClient, negBindingClient, nil, nil, metav1.Duration{})
+
+	kubeSystemUID := types.UID("cluster-kube-system-uid")
+	rootNamer := namer.NewNamer("clusteruid", "fw", logger)
+	globalStop := make(chan struct{})
+	defer close(globalStop)
+
+	var capturedL4Namer namer.L4ResourcesNamer
+	origNew := newNEGController
+	newNEGController = func(kc kubernetes.Interface, sc svcnegclient.Interface, nbc negbindingclient.Interface, ec kubernetes.Interface, uid types.UID,
+		ing cache.SharedIndexInformer, svc cache.SharedIndexInformer, pod cache.SharedIndexInformer, node cache.SharedIndexInformer,
+		es cache.SharedIndexInformer, sn cache.SharedIndexInformer, nbi cache.SharedIndexInformer, netInf cache.SharedIndexInformer, gke cache.SharedIndexInformer, nt cache.SharedIndexInformer,
+		synced func() bool, l4 namer.L4ResourcesNamer, defSP utils.ServicePort, cloud negtypes.NetworkEndpointGroupCloud, zg *zonegetter.ZoneGetter, nm negtypes.NetworkEndpointGroupNamer,
+		resync time.Duration, gc time.Duration, workers int, enableRR bool, runL4 bool, nonGCP bool, dualStack bool, enableIPv6NodeNEGEndpoints bool, lp labels.PodLabelPropagationConfig,
+		multiNetworking bool, ingressRegional bool, runNetLB bool, readOnly bool, enableNEGsForIngress bool, enableNEGBinding bool, includeDrainNodesL4Local bool,
+		stopCh <-chan struct{}, l klog.Logger, negMetrics *metrics.NegMetrics, syncerMetrics *syncMetrics.SyncerMetrics) (*neg.Controller, error) {
+		capturedL4Namer = l4
+		return neg.NewController(kc, sc, nbc, ec, uid, ing, svc, pod, node, es, sn, nbi, netInf, gke, nt, synced, l4, defSP, cloud, zg, nm,
+			resync, gc, workers, enableRR, runL4, nonGCP, dualStack, enableIPv6NodeNEGEndpoints, lp, multiNetworking, ingressRegional, runNetLB, readOnly, enableNEGsForIngress, enableNEGBinding, includeDrainNodesL4Local, stopCh, l, negMetrics, syncerMetrics)
+	}
+	t.Cleanup(func() { newNEGController = origNew })
+
+	starter := NewNEGControllerStarter(
+		informers,
+		kubeClient,
+		svcNegClient,
+		negBindingClient,
+		nil,
+		nil,
+		kubeClient,
+		kubeSystemUID,
+		rootNamer,
+		labels.PodLabelPropagationConfig{},
+		multiprojectgce.NewGCEFake(),
+		globalStop,
+		logger,
+	)
+
+	t.Run("tenant uses per-tenant L4MTNamer", func(t *testing.T) {
+		pc := &providerconfig.ProviderConfig{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:   "t1-tenant-a",
+				Labels: map[string]string{namer.AccessLevelLabel: "tenant"},
+			},
+			Spec: providerconfig.ProviderConfigSpec{
+				ProjectID:     "proj-a",
+				PrincipalInfo: &providerconfig.PrincipalInfo{ID: "tenant-a-uid"},
+				NetworkConfig: providerconfig.ProviderNetworkConfig{
+					Network:    "net-a",
+					SubnetInfo: providerconfig.ProviderConfigSubnetInfo{Subnetwork: "sub-a"},
+				},
+			},
+		}
+		defer mtmetrics.DefaultMultiGatherer.Unregister("tenant-a-uid")
+
+		stopCh, err := starter.StartController(pc)
+		if err != nil {
+			t.Fatalf("StartController() failed: %v", err)
+		}
+		defer close(stopCh)
+
+		wantPrefix := "gk3-mt1-" + common.ContentHash("tenant-a-uid", 8) + "-"
+		got := capturedL4Namer.L4Backend("ns-a", "svc-a")
+		if !strings.HasPrefix(got, wantPrefix) {
+			t.Errorf("L4Backend() = %q, want prefix %q", got, wantPrefix)
+		}
+	})
+
+	t.Run("supervisor falls back to kubeSystemUID", func(t *testing.T) {
+		pc := &providerconfig.ProviderConfig{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:   "s12345",
+				Labels: map[string]string{namer.AccessLevelLabel: namer.SupervisorAccessLevel},
+			},
+			Spec: providerconfig.ProviderConfigSpec{
+				ProjectID: "proj-sup",
+				NetworkConfig: providerconfig.ProviderNetworkConfig{
+					Network:    "net-sup",
+					SubnetInfo: providerconfig.ProviderConfigSubnetInfo{Subnetwork: "sub-sup"},
+				},
+			},
+		}
+		defer mtmetrics.DefaultMultiGatherer.Unregister("s12345")
+
+		stopCh, err := starter.StartController(pc)
+		if err != nil {
+			t.Fatalf("StartController(supervisor) failed: %v", err)
+		}
+		defer close(stopCh)
+
+		wantPrefix := "gk3-mt1-" + common.ContentHash(string(kubeSystemUID), 8) + "-"
+		got := capturedL4Namer.L4Backend("kube-system", "sup-svc")
+		if !strings.HasPrefix(got, wantPrefix) {
+			t.Errorf("Supervisor L4Backend() = %q, want prefix %q", got, wantPrefix)
+		}
+	})
+
+	t.Run("malformed non-supervisor without PrincipalInfo.ID returns error", func(t *testing.T) {
+		pc := &providerconfig.ProviderConfig{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:   "t1-malformed",
+				Labels: map[string]string{namer.AccessLevelLabel: "tenant"},
+			},
+		}
+		if stopCh, err := starter.StartController(pc); err == nil {
+			close(stopCh)
+			t.Fatalf("StartController(malformed) = nil error, want error")
+		}
+	})
 }

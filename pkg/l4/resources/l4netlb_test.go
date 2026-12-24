@@ -3467,3 +3467,64 @@ func TestEnsureIPv6ForwardingRuleIPCollectionLookupError(t *testing.T) {
 		t.Errorf("ensureIPv6ForwardingRule() sync status = %v, want %v", syncStatus, l4utils.ResourceResync)
 	}
 }
+
+func TestEnsureL4NetLoadBalancerMTNamer(t *testing.T) {
+	t.Parallel()
+	nodeNames := []string{"test-node-1"}
+	vals := gce.DefaultTestClusterValues()
+	fakeGCE := getFakeGCECloud(vals)
+
+	svc := test.NewL4NetLBRBSService(8080)
+	svc.UID = "12345678-1234-1234-1234-1234567890ab"
+	mtNamer := namer_util.NewL4MTNamer("tenant-mt-netlb-1", namer_util.NewNamer(vals.ClusterName, "cluster-fw", klog.TODO()), klog.TODO())
+	wantFRName := mtNamer.L4NetLBPrimaryForwardingRule(string(svc.UID))
+	wantIPv6FRName := namer_util.GetSuffixedName(wantFRName, ipv6Suffix)
+
+	l4NetLBParams := &L4NetLBParams{
+		Service:         svc,
+		Cloud:           fakeGCE,
+		Namer:           mtNamer,
+		Recorder:        record.NewFakeRecorder(100),
+		NetworkResolver: network.NewFakeResolver(network.DefaultNetwork(fakeGCE)),
+	}
+	l4netlb := NewL4NetLB(l4NetLBParams, klog.TODO())
+	l4netlb.healthChecks = healthchecks.Fake(fakeGCE, l4netlb.recorder)
+
+	if l4netlb.frName() != wantFRName {
+		t.Fatalf("frName() = %q, want %q", l4netlb.frName(), wantFRName)
+	}
+	if l4netlb.ipv6FRName() != wantIPv6FRName {
+		t.Fatalf("ipv6FRName() = %q, want %q", l4netlb.ipv6FRName(), wantIPv6FRName)
+	}
+	if !strings.HasPrefix(wantFRName, "gk3-mt1-") || !strings.HasPrefix(wantIPv6FRName, "gk3-mt1-") {
+		t.Fatalf("expected gk3-mt1- prefix on primary IPv4 (%q) and IPv6 (%q) FR names", wantFRName, wantIPv6FRName)
+	}
+
+	if _, err := test.CreateAndInsertNodes(l4netlb.cloud, nodeNames, vals.ZoneName); err != nil {
+		t.Fatalf("Unexpected error when adding nodes %v", err)
+	}
+	result := l4netlb.EnsureFrontend(nodeNames, svc, time.Now())
+	if result.Error != nil {
+		t.Fatalf("EnsureFrontend() error: %v", result.Error)
+	}
+	if got := result.Annotations[annotations.TCPForwardingRuleKey]; got != wantFRName {
+		t.Errorf("TCPForwardingRuleKey annotation = %q, want %q", got, wantFRName)
+	}
+	if got := result.Annotations[annotations.BackendServiceKey]; !strings.HasPrefix(got, "gk3-mt1-") {
+		t.Errorf("BackendServiceKey annotation = %q, want gk3-mt1- prefix", got)
+	}
+	fr, err := fakeGCE.GetRegionForwardingRule(wantFRName, vals.Region)
+	if err != nil || fr == nil {
+		t.Fatalf("expected GCE forwarding rule %q to exist, err=%v", wantFRName, err)
+	}
+
+	// Verify deletion removes the gk3-mt1- primary forwarding rule cleanly.
+	l4netlb.Service.Annotations = result.Annotations
+	delResult := l4netlb.EnsureLoadBalancerDeleted(l4netlb.Service)
+	if delResult.Error != nil {
+		t.Fatalf("EnsureLoadBalancerDeleted() error: %v", delResult.Error)
+	}
+	if fr, err := fakeGCE.GetRegionForwardingRule(wantFRName, vals.Region); fr != nil || !utils.IsNotFoundError(err) {
+		t.Errorf("expected GCE forwarding rule %q to be deleted, got fr=%v err=%v", wantFRName, fr, err)
+	}
+}
