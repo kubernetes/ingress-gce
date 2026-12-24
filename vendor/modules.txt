@@ -96,6 +96,7 @@ github.com/ClickHouse/clickhouse-go-linter/passes/chrowserr
 github.com/Djarvur/go-err113
 # github.com/GoogleCloudPlatform/gke-enterprise-mt v1.37.13
 ## explicit; go 1.26.0
+github.com/GoogleCloudPlatform/gke-enterprise-mt/pkg/filteredinformer
 github.com/GoogleCloudPlatform/gke-enterprise-mt/pkg/mtmetrics
 # github.com/GoogleCloudPlatform/gke-networking-api v0.2.11
 ## explicit; go 1.25.0
