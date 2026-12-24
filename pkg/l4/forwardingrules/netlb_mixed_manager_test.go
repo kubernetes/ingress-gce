@@ -3,6 +3,7 @@ package forwardingrules_test
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 
@@ -797,6 +798,107 @@ func arrange(ports []api_v1.ServicePort, l3DefaultEnabled bool) (*gce.Cloud, *fo
 		},
 	}
 	return fakeGCE, m
+}
+
+func TestMixedManagerNetLB_MTNamer(t *testing.T) {
+	t.Parallel()
+	const tenantUID = "tenant-uid-mixed-1"
+	const svcUID = "12345678-1234-1234-1234-1234567890ab"
+
+	mtNamer := namer.NewL4MTNamer(tenantUID, nil, klog.TODO())
+	wantPrimary := mtNamer.L4NetLBPrimaryForwardingRule(svcUID)
+	if !strings.HasPrefix(wantPrimary, "gk3-mt1-") {
+		t.Fatalf("unexpected primary name %q, want gk3-mt1- prefix", wantPrimary)
+	}
+
+	fakeGCE := gce.NewFakeGCECloud(gce.DefaultTestClusterValues())
+	mockGCE := fakeGCE.Compute().(*cloud.MockGCE)
+	var heldAddrName string
+	mockGCE.MockAddresses.GetHook = func(ctx context.Context, key *meta.Key, m *cloud.MockAddresses, options ...cloud.Option) (bool, *compute.Address, error) {
+		if key.Name == wantPrimary {
+			heldAddrName = key.Name
+			return true, &compute.Address{
+				Name:        wantPrimary,
+				AddressType: "EXTERNAL",
+				IpVersion:   "IPv4",
+				NetworkTier: "PREMIUM",
+				Address:     ip,
+			}, nil
+		}
+		return false, nil, nil
+	}
+
+	provider := forwardingrules.New(fakeGCE, meta.VersionGA, meta.Regional, klog.TODO())
+	svc := &api_v1.Service{
+		ObjectMeta: meta_v1.ObjectMeta{
+			UID:       svcUID,
+			Namespace: namespace,
+			Name:      name,
+		},
+		Spec: api_v1.ServiceSpec{
+			Ports: []api_v1.ServicePort{
+				{Port: 80, Protocol: api_v1.ProtocolTCP},
+				{Port: 53, Protocol: api_v1.ProtocolUDP},
+			},
+		},
+	}
+	m := &forwardingrules.MixedManagerNetLB{
+		Namer:    mtNamer,
+		Provider: provider,
+		Recorder: &record.FakeRecorder{},
+		Logger:   klog.TODO(),
+		Cloud:    fakeGCE,
+		Service:  svc,
+	}
+
+	// Pre-create a single-protocol MT primary rule and verify AllRules() finds it under Legacy.
+	if err := provider.Create(&composite.ForwardingRule{
+		Name:                wantPrimary,
+		IPAddress:           ip,
+		IPProtocol:          "TCP",
+		LoadBalancingScheme: string(cloud.SchemeExternal),
+		NetworkTier:         cloud.NetworkTierPremium.ToGCEValue(),
+		BackendService:      bsLink,
+	}); err != nil {
+		t.Fatalf("failed to create primary FR: %v", err)
+	}
+
+	rules, err := m.AllRules()
+	if err != nil {
+		t.Fatalf("AllRules() error: %v", err)
+	}
+	if rules.Legacy == nil || rules.Legacy.Name != wantPrimary {
+		t.Fatalf("AllRules().Legacy = %+v, want %q", rules.Legacy, wantPrimary)
+	}
+
+	// DeleteExistingIPv4 must only delete tcp/udp/l3 rules and preserve the primary MT rule.
+	if err := m.DeleteExistingIPv4(rules); err != nil {
+		t.Fatalf("DeleteExistingIPv4() error: %v", err)
+	}
+	if stillThere, err := provider.Get(wantPrimary); err != nil || stillThere == nil {
+		t.Fatalf("primary MT rule %q was unexpectedly deleted by DeleteExistingIPv4 (err=%v)", wantPrimary, err)
+	}
+
+	// Switching to mixed protocol deletes the primary MT rule, uses the MT address name,
+	// and creates gk3-mt1-{tenantUID}-tcp-... and gk3-mt1-{tenantUID}-udp-... rules.
+	res, err := m.EnsureIPv4(bsLink)
+	if err != nil {
+		t.Fatalf("EnsureIPv4() error: %v", err)
+	}
+	if heldAddrName != wantPrimary {
+		t.Errorf("HoldExternalIPv4 used address %q, want %q", heldAddrName, wantPrimary)
+	}
+	wantTCP := mtNamer.L4ForwardingRule(namespace, name, "tcp")
+	wantUDP := mtNamer.L4ForwardingRule(namespace, name, "udp")
+	if res.TCPFwdRule == nil || res.TCPFwdRule.Name != wantTCP {
+		t.Errorf("TCP rule = %+v, want name %q", res.TCPFwdRule, wantTCP)
+	}
+	if res.UDPFwdRule == nil || res.UDPFwdRule.Name != wantUDP {
+		t.Errorf("UDP rule = %+v, want name %q", res.UDPFwdRule, wantUDP)
+	}
+	if gotPrimary, _ := provider.Get(wantPrimary); gotPrimary != nil {
+		t.Errorf("expected primary MT rule %q to be deleted when transitioning to mixed protocol", wantPrimary)
+	}
 }
 
 type resourceTracker struct {

@@ -303,3 +303,37 @@ func arrange(t *testing.T, existingRules []*composite.ForwardingRule, service *a
 		ForwardingRuleDeleter: provider,
 	}
 }
+
+func TestHoldExternalIPv4CustomName(t *testing.T) {
+	const customAddrName = "gk3-mt1-12345678-123456781234123412341234567890ab"
+	svc := &api_v1.Service{
+		ObjectMeta: meta_v1.ObjectMeta{
+			UID:       "12345678-1234-1234-1234-1234567890ab",
+			Namespace: namespace,
+			Name:      name,
+		},
+	}
+	cfg := arrange(t, nil, svc)
+	cfg.Name = customAddrName
+
+	got, err := address.HoldExternalIPv4(cfg)
+	if err != nil {
+		t.Fatalf("HoldExternalIPv4() error: %v", err)
+	}
+	if got.Managed != address.IPAddrManaged {
+		t.Errorf("got.Managed = %v, want IPAddrManaged", got.Managed)
+	}
+	addr, err := cfg.Cloud.GetRegionAddress(customAddrName, region)
+	if err != nil || addr == nil {
+		t.Fatalf("expected GCE address %q to be reserved, err=%v", customAddrName, err)
+	}
+	if legacyAddr, err := cfg.Cloud.GetRegionAddress(utils.LegacyForwardingRuleName(svc), region); legacyAddr != nil || !utils.IsNotFoundError(err) {
+		t.Errorf("legacy address should not be created when HoldConfig.Name is set, got %v err=%v", legacyAddr, err)
+	}
+	if err := got.Release(); err != nil {
+		t.Fatalf("Release() error: %v", err)
+	}
+	if addr, err := cfg.Cloud.GetRegionAddress(customAddrName, region); addr != nil || !utils.IsNotFoundError(err) {
+		t.Errorf("expected GCE address %q to be released, got %v err=%v", customAddrName, addr, err)
+	}
+}
