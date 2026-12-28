@@ -171,7 +171,10 @@ func (s *Service) pollOperation(ctx context.Context, op operation) error {
 
 		pollCount++
 		klog.V(5).Infof("op.isDone(%v) waiting; op = %v, poll count = %d (%v elapsed)", ctx, op, pollCount, time.Since(start))
-		s.RateLimiter.Accept(ctx, op.rateLimitKey())
+		if err := s.RateLimiter.Accept(ctx, op.rateLimitKey()); err != nil {
+			klog.V(5).Infof("op.pollOperation(%v, %v) rate limiter error, poll count = %d, err = %v (%v elapsed)", ctx, op, pollCount, err, time.Since(start))
+			return err
+		}
 		switch done, err := op.isDone(ctx); {
 		case err != nil:
 			klog.V(5).Infof("op.isDone(%v) error; op = %v, poll count = %d, err = %v, retrying (%v elapsed)", ctx, op, pollCount, err, time.Since(start))
