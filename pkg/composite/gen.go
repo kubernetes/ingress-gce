@@ -1016,6 +1016,12 @@ type BackendService struct {
 	// set toINTERNAL, or when the load balancing scheme is set toEXTERNAL
 	// and haPolicy fastIpMove is enabled.
 	Network string `json:"network,omitempty"`
+	// Optional. The URL of the network attachment that this
+	// resource
+	// belongs
+	// to.projects/{project}/regions/{region_name}/networkAttachments/{networ
+	// k_attachment_name}.
+	NetworkAttachment string `json:"networkAttachment,omitempty"`
 	// Configures traffic steering properties of internal passthrough
 	// Network
 	// Load Balancers.
@@ -1148,6 +1154,16 @@ type BackendService struct {
 	// Can only be set if load balancing scheme is INTERNAL_SELF_MANAGED.
 	// If set, lists of backends and health checks must be both empty.
 	ServiceBindings []string `json:"serviceBindings,omitempty"`
+	// Optional. The service class ID associated with this
+	// resource.
+	// Producer Service's Service class ID for the region of this
+	// backend
+	// service. Can only be used with network_attachment. It is not possible
+	// to
+	// use on its own; however, network_attachment can be used
+	// without
+	// service_class_id.
+	ServiceClassId string `json:"serviceClassId,omitempty"`
 	// URL to networkservices.ServiceLbPolicy resource.
 	//
 	// Can only be set if load balancing scheme is
@@ -1772,8 +1788,9 @@ type BackendServiceHAPolicyLeaderNetworkEndpoint struct {
 	// the
 	// haPolicy.leader.backendGroup.
 	//
-	// The name must be 1-63 characters long, and comply with
-	// RFC1035.
+	// The value must be a valid RFC1035 name (1-63 characters) or a
+	// valid
+	// instance URL.
 	// Authorization requires the following IAM permission on the
 	// specified resource instance: compute.instances.use
 	Instance        string   `json:"instance,omitempty"`
@@ -2791,6 +2808,16 @@ type Duration struct {
 	NullFields      []string `json:"-"`
 }
 
+// DynamicCompressionPolicy is a composite type wrapping the Alpha, Beta, and GA methods for its GCE equivalent
+type DynamicCompressionPolicy struct {
+	// Compress text responses using Brotli or gzip compression, based
+	// on
+	// the client's Accept-Encoding header.
+	CompressionMode string   `json:"compressionMode,omitempty"`
+	ForceSendFields []string `json:"-"`
+	NullFields      []string `json:"-"`
+}
+
 // ForwardingRule is a composite type wrapping the Alpha, Beta, and GA methods for its GCE equivalent
 type ForwardingRule struct {
 	// Version keeps track of the intended compute version for this ForwardingRule.
@@ -3284,6 +3311,12 @@ type ForwardingRule struct {
 	// Google
 	// APIs, a network must be provided.
 	Network string `json:"network,omitempty"`
+	// Optional. The URL of the network attachment that this
+	// resource
+	// belongs
+	// to.projects/{project}/regions/{region_name}/networkAttachments/{networ
+	// k_attachment_name}.
+	NetworkAttachment string `json:"networkAttachment,omitempty"`
 	// This signifies the networking tier used for configuring
 	// this load balancer and can only take the following values:PREMIUM,
 	// STANDARD.
@@ -3397,6 +3430,13 @@ type ForwardingRule struct {
 	// Output only. [Output Only] Server-defined URL for this resource with
 	// the resource id.
 	SelfLinkWithId string `json:"selfLinkWithId,omitempty"`
+	// Optional. Producer Service's Service class ID for the region of this
+	// forwarding rule.
+	// Can only be used with network_attachment. It is not possible to use
+	// on its
+	// own; however, network_attachment can be used without
+	// service_class_id.
+	ServiceClassId string `json:"serviceClassId,omitempty"`
 	// Service Directory resources to register this forwarding rule
 	// with.
 	// Currently, only supports a single Service Directory resource.
@@ -4494,6 +4534,10 @@ type HttpRouteAction struct {
 	//
 	// Not supported when the URL map is bound to a target gRPC proxy.
 	CorsPolicy *CorsPolicy `json:"corsPolicy,omitempty"`
+	// Dynamic compression policy for this URL Map's route. Available only
+	// for
+	// Global EXTERNAL_MANAGED load balancer schemes.
+	DynamicCompressionPolicy *DynamicCompressionPolicy `json:"dynamicCompressionPolicy,omitempty"`
 	// The specification for fault injection introduced into traffic to
 	// test
 	// the resiliency of clients to backend service failure. As part of
@@ -6751,7 +6795,7 @@ type TargetHttpsProxy struct {
 	// //certificatemanager.googleapis.com/projects/{project}/locations/{loca
 	// tion}/certificates/{resourceName}.
 	//    -
-	// https://certificatemanager.googleapis.com/v1alpha1/projects/{project}/locations/{location}/certificates/{resourceName}.
+	// https://certificatemanager.{universeDomain}/v1alpha1/projects/{project}/locations/{location}/certificates/{resourceName}.
 	SslCertificates []string `json:"sslCertificates,omitempty"`
 	// URL of SslPolicy resource that will be associated with the
 	// TargetHttpsProxy
