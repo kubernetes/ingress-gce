@@ -22,20 +22,14 @@ set -o pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." &> /dev/null && pwd -P)"
 cd "${REPO_ROOT}"
 
-# Set gobin here, install dependencies after this
-cd "hack/tools"
-export GOBIN=$PWD/bin
-# Install golangci-lint & linter
-echo "Installing golangci-lint forbidigo"
+GOBIN="${REPO_ROOT}/hack/tools/bin"
+echo "Installing golangci-lint"
 echo
-go install github.com/golangci/golangci-lint/cmd/golangci-lint > /dev/null
-go install github.com/ashanbrown/forbidigo/forbidigo > /dev/null
-cd "../.."
+GOBIN="${GOBIN}" go -C hack/tools install github.com/golangci/golangci-lint/v2/cmd/golangci-lint
 
 export GOLANGCI_LINT_CACHE=$PWD/.cache
 echo -n "Checking linters: "
-ERRS=$("${GOBIN}/golangci-lint" run ./... 2>&1 || true)
-if [ -n "${ERRS}" ]; then
+if ! ERRS=$("${GOBIN}/golangci-lint" run ./... 2>&1); then
     echo "FAIL"
     echo "${ERRS}"
     echo
