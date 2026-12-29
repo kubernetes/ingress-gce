@@ -553,6 +553,9 @@ func (lc *L4NetLBController) deleteRBSAnnotation(service *v1.Service, svcLogger 
 // It returns an error if the forwarding rule could not be fetched.
 func (lc *L4NetLBController) hasRBSForwardingRule(svc *v1.Service, svcLogger klog.Logger) (bool, error) {
 	frName := utils.LegacyForwardingRuleName(svc)
+	if lc.namer != nil {
+		frName = lc.namer.L4NetLBPrimaryForwardingRule(string(svc.UID))
+	}
 	// to optimize number of api calls, at first, check if forwarding rule exists in annotation
 	if lc.hasForwardingRuleAnnotation(svc, frName) {
 		return true, nil
@@ -1011,11 +1014,13 @@ func (lc *L4NetLBController) garbageCollectRBSNetLB(key string, svc *v1.Service,
 
 	// Try to delete instance group, instancePool.DeleteInstanceGroup ignores errors if resource is in use or not found.
 	// TODO(cezarygerard) replace with multi-IG management
-	if err := lc.instancePool.DeleteInstanceGroup(lc.namer.InstanceGroup(), svcLogger); err != nil {
-		lc.ctx.Recorder(svc.Namespace).Eventf(svc, v1.EventTypeWarning, "DeleteInstanceGroupFailed",
-			"Error deleting delete Instance Group from L4 External LoadBalancer, err: %v", err)
-		result.Error = fmt.Errorf("Failed to delete Instance Group, err: %w", err)
-		return result
+	if lc.instancePool != nil {
+		if err := lc.instancePool.DeleteInstanceGroup(lc.namer.InstanceGroup(), svcLogger); err != nil {
+			lc.ctx.Recorder(svc.Namespace).Eventf(svc, v1.EventTypeWarning, "DeleteInstanceGroupFailed",
+				"Error deleting delete Instance Group from L4 External LoadBalancer, err: %v", err)
+			result.Error = fmt.Errorf("Failed to delete Instance Group, err: %w", err)
+			return result
+		}
 	}
 
 	if lc.enableDualStack {

@@ -14,10 +14,13 @@ import (
 )
 
 type HoldConfig struct {
-	Cloud                 *gce.Cloud
-	Recorder              record.EventRecorder
-	Logger                klog.Logger
-	Service               *api_v1.Service
+	Cloud    *gce.Cloud
+	Recorder record.EventRecorder
+	Logger   klog.Logger
+	Service  *api_v1.Service
+	// Name is the controller-managed GCE address name (typically the primary
+	// NetLB forwarding rule name). If empty, defaults to utils.LegacyForwardingRuleName(Service).
+	Name                  string
 	ExistingRules         []*composite.ForwardingRule
 	ForwardingRuleDeleter ForwardingRuleDeleter
 }
@@ -44,7 +47,10 @@ func HoldExternalIPv4(cfg HoldConfig) (HoldResult, error) {
 
 	// external specific
 	subnet := ""
-	name := utils.LegacyForwardingRuleName(cfg.Service)
+	name := cfg.Name
+	if name == "" {
+		name = utils.LegacyForwardingRuleName(cfg.Service)
+	}
 
 	var ipv4AddressName string
 	// Determine IP which will be used for this LB. If no forwarding rule has been established

@@ -7,6 +7,10 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	cloudprovider "k8s.io/cloud-provider"
 )
 
 // TestL4Namer verifies that all L4 resource names are of the expected length and format.
@@ -506,5 +510,24 @@ func TestIPv6HcFirewallLongNameEqualsTruncatedBelow32Chars(t *testing.T) {
 				t.Errorf("L4IPv6HealthCheckFirewallLong(%q, %q) = %q, L4IPv6HealthCheckFirewall() = %q: equal = %t, want %t", tc.namespace, tc.name, long, truncated, gotEqual, tc.wantEqual)
 			}
 		})
+	}
+}
+
+func TestL4NamerNetLBPrimaryForwardingRuleMatchesLegacy(t *testing.T) {
+	t.Parallel()
+	namer := NewL4Namer(kubeSystemUID, nil)
+
+	for _, uid := range []string{
+		"12345678-1234-1234-1234-1234567890ab",
+		"short-uid",
+		"",
+		strings.Repeat("x", 64),
+	} {
+		svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{UID: types.UID(uid)}}
+		want := cloudprovider.DefaultLoadBalancerName(svc)
+		got := namer.L4NetLBPrimaryForwardingRule(uid)
+		if got != want {
+			t.Errorf("L4NetLBPrimaryForwardingRule(%q) = %q, want %q", uid, got, want)
+		}
 	}
 }

@@ -202,6 +202,7 @@ func (l4netlb *L4NetLB) ensureIPv4ForwardingRule(bsLink string) (*composite.Forw
 		Recorder:              l4netlb.recorder,
 		Logger:                l4netlb.svcLogger,
 		Service:               l4netlb.Service,
+		Name:                  frName,
 		ExistingRules:         []*composite.ForwardingRule{rules.Legacy, rules.TCP, rules.UDP, rules.L3},
 		ForwardingRuleDeleter: l4netlb.forwardingRules,
 	})
