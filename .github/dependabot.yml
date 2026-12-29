@@ -55,6 +55,54 @@ updates:
   - ok-to-test
 - package-ecosystem: docker
   directory: /
+  target-branch: release-1.45
+  schedule:
+    interval: daily
+  labels:
+  - docker
+  - ok-to-test
+- package-ecosystem: gomod
+  directory: /
+  target-branch: release-1.45
+  schedule:
+    interval: daily
+  groups:
+    gomod-dependencies:
+      patterns:
+      - '*'
+  ignore:
+  - dependency-name: '*'
+    update-types:
+    - version-update:semver-major
+    - version-update:semver-minor
+  - dependency-name: google.golang.org/api
+  - dependency-name: k8s.io/kube-openapi
+  - dependency-name: k8s.io/utils
+  - dependency-name: golang.org/x/exp
+  labels:
+  - go
+  - dependencies
+  - ok-to-test
+- package-ecosystem: gomod
+  directory: /hack/tools
+  target-branch: release-1.45
+  schedule:
+    interval: daily
+  groups:
+    gomod-dependencies:
+      patterns:
+      - '*'
+  ignore:
+  - dependency-name: k8s.io/*
+    update-types:
+    - version-update:semver-major
+    - version-update:semver-minor
+  labels:
+  - go
+  - dependencies
+  - ok-to-test
+- package-ecosystem: docker
+  directory: /
   target-branch: release-1.44
   schedule:
     interval: daily
