@@ -97,7 +97,7 @@ github.com/Djarvur/go-err113
 # github.com/GoogleCloudPlatform/gke-enterprise-mt v1.0.2
 ## explicit; go 1.26.0
 github.com/GoogleCloudPlatform/gke-enterprise-mt/pkg/mtmetrics
-# github.com/GoogleCloudPlatform/gke-networking-api v0.2.11
+# github.com/GoogleCloudPlatform/gke-networking-api v0.2.12
 ## explicit; go 1.25.0
 github.com/GoogleCloudPlatform/gke-networking-api/apis/gcpfirewall/v1
 github.com/GoogleCloudPlatform/gke-networking-api/apis/network/v1
@@ -1765,7 +1765,7 @@ honnef.co/go/tools/stylecheck/st1021
 honnef.co/go/tools/stylecheck/st1022
 honnef.co/go/tools/stylecheck/st1023
 honnef.co/go/tools/unused
-# istio.io/api v1.32.1
+# istio.io/api v1.32.2
 ## explicit; go 1.24.0
 istio.io/api/analysis/v1alpha1
 istio.io/api/meta/v1alpha1
