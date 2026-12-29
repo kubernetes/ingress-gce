@@ -33,6 +33,7 @@ import (
 	k8scp "github.com/GoogleCloudPlatform/k8s-cloud-provider/pkg/cloud"
 	crdclient "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	restclient "k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/leaderelection"
@@ -47,6 +48,7 @@ import (
 	"k8s.io/ingress-gce/pkg/l4lbconfig"
 	l4lbconfigclient "k8s.io/ingress-gce/pkg/l4lbconfig/client/clientset/versioned"
 	multiprojectgce "k8s.io/ingress-gce/pkg/multiproject/common/gce"
+	multiprojectl4 "k8s.io/ingress-gce/pkg/multiproject/l4"
 	multiprojectstart "k8s.io/ingress-gce/pkg/multiproject/start"
 	"k8s.io/ingress-gce/pkg/negbinding"
 	negbindingclient "k8s.io/ingress-gce/pkg/negbinding/client/clientset/versioned"
@@ -271,9 +273,11 @@ func main() {
 	}
 
 	if flags.F.EnableMultiProjectMode {
-		rootLogger.Info("Multi-project mode is enabled, starting project-syncer")
+		enableMTL4 := flags.F.RunL4Controller ||
+			flags.F.RunL4NetLBController ||
+			flags.F.RunL4StandaloneNEGController
 
-		runWithWg(func() {
+		startNEG := func() {
 			gceCreator, err := multiprojectgce.NewDefaultGCECreator(rootLogger)
 			if err != nil {
 				klog.Fatalf("Failed to create GCE creator: %v", err)
@@ -303,9 +307,8 @@ func main() {
 					stopCh,
 				)
 				if err != nil {
-					rootLogger.Error(err, "Failed to start multi-project syncer with leader election")
+					rootLogger.Error(err, "Failed to start multi-project NEG syncer with leader election")
 				}
-				rOption.closeStopCh()
 			} else {
 				multiprojectstart.Start(
 					rootLogger,
@@ -322,11 +325,50 @@ func main() {
 					stopCh,
 				)
 			}
-		}, rOption.wg)
+		}
 
-		// Wait for the multi-project syncer to finish.
-		<-rOption.stopCh
-		waitWithTimeout(rOption.wg, rootLogger)
+		startL4 := func() {
+			if flags.F.OverrideComputeAPIEndpoint != "" {
+				domain := utils.GetDomainFromGABasePath(flags.F.OverrideComputeAPIEndpoint)
+				rootLogger.Info("Overriding k8s-cloud-provider API Domain", "domain", domain)
+				k8scp.SetAPIDomain(domain)
+			}
+			gceCreator, err := multiprojectgce.NewDefaultGCECreator(rootLogger)
+			if err != nil {
+				klog.Fatalf("Failed to create GCE creator for multi-project L4: %v", err)
+			}
+			dynamicClient, err := dynamic.NewForConfig(kubeConfig)
+			if err != nil {
+				klog.Fatalf("Failed to create dynamic client for multi-project L4: %v", err)
+			}
+
+			l4Cfg := multiprojectl4.StartConfig{
+				LeaderElectKubeClient: leaderElectKubeClient,
+				Hostname:              hostname,
+				KubeClient:            kubeClient,
+				SvcNegClient:          svcNegClient,
+				NetworkClient:         networkClient,
+				NodeTopologyClient:    nodeTopologyClient,
+				L4LBConfigClient:      l4LBConfigClient,
+				KubeSystemUID:         kubeSystemUID,
+				EventRecorderClient:   eventRecorderKubeClient,
+				DynamicClient:         dynamicClient,
+				GCECreator:            gceCreator,
+				RootNamer:             namer,
+				CtxConfig:             buildL4ControllerContextConfig(),
+				Logger:                rootLogger,
+			}
+
+			if flags.F.LeaderElection.LeaderElect {
+				if err := multiprojectl4.StartWithLeaderElection(context.Background(), l4Cfg, stopCh); err != nil {
+					rootLogger.Error(err, "Failed to start multi-project L4 controller with leader election")
+				}
+			} else {
+				multiprojectl4.Start(l4Cfg, stopCh)
+			}
+		}
+
+		dispatchMultiProjectControllers(flags.F.EnableNEGController, enableMTL4, startNEG, startL4, rOption, rootLogger)
 
 		// Since we only want multi-project mode functionality, exit here
 		return
@@ -847,5 +889,69 @@ func waitWithTimeout(wg *sync.WaitGroup, logger klog.Logger) {
 	case <-time.After(30 * time.Second):
 		logger.Info("Reached 30 seconds timeout limit for cleanup, shutting down")
 		return
+	}
+}
+
+func dispatchMultiProjectControllers(
+	enableNEG bool,
+	enableL4 bool,
+	startNEG func(),
+	startL4 func(),
+	rOption runOption,
+	logger klog.Logger,
+) {
+	if !enableNEG && !enableL4 {
+		logger.Info("Multi-project mode enabled, but no MT controllers are enabled; exiting")
+		return
+	}
+	logger.Info("Multi-project mode is enabled, dispatching controllers", "enableNEG", enableNEG, "enableL4", enableL4)
+
+	if enableNEG {
+		runWithWg(func() {
+			defer rOption.closeStopCh()
+			startNEG()
+		}, rOption.wg)
+	}
+	if enableL4 {
+		runWithWg(func() {
+			defer rOption.closeStopCh()
+			startL4()
+		}, rOption.wg)
+	}
+
+	<-rOption.stopCh
+	waitWithTimeout(rOption.wg, logger)
+}
+
+func buildL4ControllerContextConfig() ingctx.ControllerContextConfig {
+	return ingctx.ControllerContextConfig{
+		Namespace:                            flags.F.WatchNamespace,
+		ResyncPeriod:                         flags.F.ResyncPeriod,
+		NumL4Workers:                         flags.F.NumL4Workers,
+		NumL4NetLBWorkers:                    flags.F.NumL4NetLBWorkers,
+		HealthCheckPath:                      flags.F.HealthCheckPath,
+		MaxIGSize:                            flags.F.MaxIGSize,
+		RunL4ILBController:                   flags.F.RunL4Controller,
+		RunL4NetLBController:                 flags.F.RunL4NetLBController,
+		RunL4StandaloneNEGController:         flags.F.RunL4StandaloneNEGController,
+		EnableL4ILBDualStack:                 flags.F.EnableL4ILBDualStack,
+		EnableL4NetLBDualStack:               flags.F.EnableL4NetLBDualStack,
+		EnableL4StrongSessionAffinity:        flags.F.EnableL4StrongSessionAffinity,
+		EnableMultinetworking:                flags.F.EnableMultiNetworking,
+		EnableWeightedL4ILB:                  flags.F.EnableWeightedL4ILB,
+		EnableWeightedL4NetLB:                flags.F.EnableWeightedL4NetLB,
+		DisableL4LBFirewall:                  flags.F.DisableL4LBFirewall,
+		EnableL4NetLBNEGs:                    flags.F.EnableL4NetLBNEG,
+		EnableL4NetLBNEGsDefault:             flags.F.EnableL4NetLBNEGDefault,
+		EnableL4ILBMixedProtocol:             flags.F.EnableL4ILBMixedProtocol,
+		EnableL4NetLBMixedProtocol:           flags.F.EnableL4NetLBMixedProtocol,
+		EnableL3ForNetLBMixedProtocol:        flags.F.EnableL3ForwardingRuleForNetLBMixedProtocol,
+		EnableL4DenyFirewalls:                flags.F.EnableL4DenyFirewall,
+		EnableL4DenyFirewallsRollbackCleanup: flags.F.EnableL4DenyFirewallRollbackCleanup,
+		EnableL4ILBZonalAffinity:             flags.F.EnableL4ILBZonalAffinity,
+		EnableL4ILBOrchestrationInfo:         flags.F.EnableL4ILBOrchestrationInfo,
+		GKEClusterName:                       flags.F.GKEClusterName,
+		ReadOnlyMode:                         flags.F.ReadOnlyMode,
+		EnableL4NetLBRBSByDefault:            flags.F.EnableL4NetLBRBSByDefault,
 	}
 }
