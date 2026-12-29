@@ -181,7 +181,6 @@ func Start(
 		eventRecorderKubeClient,
 		kubeSystemUID,
 		rootNamer,
-		namer.NewL4Namer(string(kubeSystemUID), rootNamer),
 		lpConfig,
 		gceCreator,
 		stopCh,

@@ -29,7 +29,6 @@ type NEGControllerStarter struct {
 	eventRecorderClient kubernetes.Interface
 	kubeSystemUID       types.UID
 	clusterNamer        *namer.Namer
-	l4Namer             *namer.L4Namer
 	lpConfig            labels.PodLabelPropagationConfig
 	gceCreator          gce.GCECreator
 	globalStopCh        <-chan struct{}
@@ -47,7 +46,6 @@ func NewNEGControllerStarter(
 	eventRecorderClient kubernetes.Interface,
 	kubeSystemUID types.UID,
 	clusterNamer *namer.Namer,
-	l4Namer *namer.L4Namer,
 	lpConfig labels.PodLabelPropagationConfig,
 	gceCreator gce.GCECreator,
 	globalStopCh <-chan struct{},
@@ -63,7 +61,6 @@ func NewNEGControllerStarter(
 		eventRecorderClient: eventRecorderClient,
 		kubeSystemUID:       kubeSystemUID,
 		clusterNamer:        clusterNamer,
-		l4Namer:             l4Namer,
 		lpConfig:            lpConfig,
 		gceCreator:          gceCreator,
 		globalStopCh:        globalStopCh,
@@ -76,12 +73,18 @@ func NewNEGControllerStarter(
 func (s *NEGControllerStarter) StartController(pc *providerconfig.ProviderConfig) (chan<- struct{}, error) {
 	logger := s.logger.WithValues("providerConfigId", pc.Name)
 
+	tenantUID, err := namer.ResolveTenantUID(pc, string(s.kubeSystemUID))
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve tenant UID for provider config %q: %w", pc.Name, err)
+	}
+
 	cloud, err := s.gceCreator.GCEForProviderConfig(pc, logger)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create GCE client for provider config %+v: %w", pc, err)
 	}
 
-	tenantNamer := namer.NewMTNamer(pc.Spec.PrincipalInfo.ID, s.clusterNamer.Firewall(), logger)
+	tenantNamer := namer.NewMTNamer(tenantUID, s.clusterNamer.Firewall(), logger)
+	tenantL4Namer := namer.NewL4MTNamer(tenantUID, s.clusterNamer, logger)
 
 	negControllerStopCh, err := StartNEGController(
 		s.informers,
@@ -93,7 +96,7 @@ func (s *NEGControllerStarter) StartController(pc *providerconfig.ProviderConfig
 		s.nodetopologyClient,
 		s.kubeSystemUID,
 		tenantNamer,
-		s.l4Namer,
+		tenantL4Namer,
 		s.lpConfig,
 		cloud,
 		s.globalStopCh,
