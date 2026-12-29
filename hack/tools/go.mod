@@ -6,7 +6,7 @@ require (
 	github.com/ashanbrown/forbidigo v1.6.0
 	github.com/golangci/golangci-lint v1.64.8
 	google.golang.org/grpc/cmd/protoc-gen-go-grpc v1.6.2
-	google.golang.org/protobuf v1.36.11
+	google.golang.org/protobuf v1.36.12
 	k8s.io/kube-openapi v0.0.0-20261014044854-ca3452a79603
 )
 
