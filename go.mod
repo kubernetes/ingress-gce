@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/GoogleCloudPlatform/gke-enterprise-mt v1.0.2
-	github.com/GoogleCloudPlatform/gke-networking-api v0.2.11
+	github.com/GoogleCloudPlatform/gke-networking-api v0.2.12
 	github.com/GoogleCloudPlatform/k8s-cloud-provider v1.35.0
 	github.com/go-logr/logr v1.4.4
 	github.com/google/go-cmp v0.7.0
@@ -18,7 +18,7 @@ require (
 	golang.org/x/oauth2 v0.38.0
 	google.golang.org/api v0.297.0
 	gopkg.in/ini.v1 v1.68.0
-	istio.io/api v1.32.1
+	istio.io/api v1.32.2
 	k8s.io/api v0.38.0
 	k8s.io/apiextensions-apiserver v0.38.0
 	k8s.io/apimachinery v0.38.0
