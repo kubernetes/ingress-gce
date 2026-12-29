@@ -12,42 +12,8 @@ import (
 	"strings"
 
 	"golang.org/x/tools/go/ast/inspector"
-	"golang.org/x/tools/internal/moreiters"
+	"golang.org/x/tools/internal/cursorutil"
 )
-
-// PreorderStack traverses the tree rooted at root,
-// calling f before visiting each node.
-//
-// Each call to f provides the current node and traversal stack,
-// consisting of the original value of stack appended with all nodes
-// from root to n, excluding n itself. (This design allows calls
-// to PreorderStack to be nested without double counting.)
-//
-// If f returns false, the traversal skips over that subtree. Unlike
-// [ast.Inspect], no second call to f is made after visiting node n.
-// In practice, the second call is nearly always used only to pop the
-// stack, and it is surprisingly tricky to do this correctly; see
-// https://go.dev/issue/73319.
-//
-// TODO(adonovan): replace with [ast.PreorderStack] when go1.25 is assured.
-func PreorderStack(root ast.Node, stack []ast.Node, f func(n ast.Node, stack []ast.Node) bool) {
-	before := len(stack)
-	ast.Inspect(root, func(n ast.Node) bool {
-		if n != nil {
-			if !f(n, stack) {
-				// Do not push, as there will be no corresponding pop.
-				return false
-			}
-			stack = append(stack, n) // push
-		} else {
-			stack = stack[:len(stack)-1] // pop
-		}
-		return true
-	})
-	if len(stack) != before {
-		panic("push/pop mismatch")
-	}
-}
 
 // NodeContains reports whether the Pos/End range of node n encloses
 // the given range.
@@ -73,11 +39,8 @@ func NodeContainsPos(n ast.Node, pos token.Pos) bool {
 }
 
 // EnclosingFile returns the syntax tree for the file enclosing c.
-//
-// TODO(adonovan): promote this to a method of Cursor.
 func EnclosingFile(c inspector.Cursor) *ast.File {
-	c, _ = moreiters.First(c.Enclosing((*ast.File)(nil)))
-	return c.Node().(*ast.File)
+	return cursorutil.EnclosingFile(c).Node().(*ast.File)
 }
 
 // DocComment returns the doc comment for a node, if any.
@@ -181,6 +144,10 @@ func (r Range) IsValid() bool { return r.Start.IsValid() && r.Start <= r.EndPos 
 // extraneous whitespace and comments. Use it in new code instead of
 // PathEnclosingInterval. When the exact extent of a node is known,
 // use [Cursor.FindByPos] instead.
+//
+// TODO(hxjiang): Consider refactoring the function signature. It is currently
+// confusing that an error is returned even when a valid enclosing node is
+// successfully found. Consider grouping all cursors into one struct.
 func Select(curFile inspector.Cursor, start, end token.Pos) (_enclosing, _start, _end inspector.Cursor, _ error) {
 	curEnclosing, ok := curFile.FindByPos(start, end)
 	if !ok {
@@ -283,4 +250,9 @@ func needsParens(parentNode ast.Node, old, new ast.Expr) bool {
 		return parent.Fun == old
 	}
 	return false
+}
+
+func is[T any](n any) bool {
+	_, ok := n.(T)
+	return ok
 }
