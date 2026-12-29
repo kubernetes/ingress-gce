@@ -16,10 +16,6 @@ limitations under the License.
 package tools
 
 import (
-	// linting tools
-	_ "github.com/ashanbrown/forbidigo/forbidigo"
-	_ "github.com/golangci/golangci-lint/cmd/golangci-lint"
-
 	// Dependencies for update-codegen.sh
 	_ "google.golang.org/grpc/cmd/protoc-gen-go-grpc"
 	_ "google.golang.org/protobuf/cmd/protoc-gen-go"

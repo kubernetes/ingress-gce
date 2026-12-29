@@ -50,9 +50,11 @@ fi
 echo "PASS"
 echo
 
+GOBIN="${PWD}/hack/tools/bin" go -C hack/tools install github.com/golangci/golangci-lint/v2/cmd/golangci-lint
+
 export GOLANGCI_LINT_CACHE=$PWD/.cache
 echo -n "Checking linters: "
-if ! ERRS=$(go tool golangci-lint run ${TARGETS} 2>&1); then
+if ! ERRS=$("${PWD}/hack/tools/bin/golangci-lint" run ${TARGETS} 2>&1); then
     echo "FAIL"
     echo "${ERRS}"
     echo
