@@ -26,6 +26,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/GoogleCloudPlatform/k8s-cloud-provider/pkg/cloud"
@@ -116,8 +117,10 @@ type transactionSyncer struct {
 	// 2. EndpontSlice has missing or invalid data
 	// 3. Attach/Detach EP fails due to incorrect batch information
 	// 4. Endpoint count from EPS or calculated endpoint list is 0
-	// Need to grab syncLock first for any reads or writes based on this value
-	errorState bool
+	// Writers hold syncLock so errorState cannot change mid-sync between
+	// syncInternalImpl's reads and resetErrorState; atomic.Bool allows
+	// lock-free reads (e.g. for metrics).
+	errorState atomic.Bool
 
 	// syncMetricsCollector collect sync related metrics
 	syncMetricsCollector metricscollector.SyncerMetricsCollector
@@ -201,7 +204,6 @@ func NewTransactionSyncer(
 		syncMetricsCollector:      syncerMetrics,
 		customName:                customName,
 		manageLifecycle:           manageLifecycle,
-		errorState:                false,
 		logger:                    logger,
 		enableDegradedMode:        flags.F.EnableDegradedMode,
 		enableDegradedModeMetrics: flags.F.EnableDegradedModeMetrics,
@@ -576,9 +578,8 @@ func (s *transactionSyncer) getEndpointsCalculation(
 	return targetMap, endpointPodMap, nil
 }
 
-// syncLock must already be acquired before execution
 func (s *transactionSyncer) inErrorState() bool {
-	return s.errorState
+	return s.errorState.Load()
 }
 
 // InErrorState is a wrapper for exporting inErrorState().
@@ -588,12 +589,12 @@ func (s *transactionSyncer) InErrorState() bool {
 
 // syncLock must already be acquired before execution
 func (s *transactionSyncer) setErrorState() {
-	s.errorState = true
+	s.errorState.Store(true)
 }
 
 // syncLock must already be acquired before execution
 func (s *transactionSyncer) resetErrorState() {
-	s.errorState = false
+	s.errorState.Store(false)
 }
 
 // candidateNodeFilter returns the zone filter appropriate for this syncer's
@@ -949,11 +950,14 @@ func (s *transactionSyncer) detachNetworkEndpoints(negLocation negtypes.NEGLocat
 // each detach batch before it is sent, so that a later batch does not undo a
 // newer attach.
 //
-// The transactions of a batch are cleared as soon as its operation succeeds,
-// so that the next sync can commit its pods and reconcile its endpoints
-// without waiting for the remaining batches. No sync is triggered per batch.
-// It returns the endpoints whose transactions are still pending, which are
-// those of the failed batch and of the batches that were not sent.
+// For multi-batch calls, each intermediate batch is cleared as soon as its
+// operation succeeds, so that the next sync can commit its pods and reconcile
+// its endpoints without waiting for the remaining batches. No sync is triggered
+// per batch. The last batch is left uncleared in the transaction table for the
+// caller to commit.
+// It returns the endpoints whose transactions are still pending: on failure,
+// the failed batch and all unsent batches; on success, the last batch (or nil
+// if batches is empty or all endpoints in the last batch were cancelled).
 func (s *transactionSyncer) applyEndpointBatches(operation transactionOp, negLocation negtypes.NEGLocation, batches []map[negtypes.NetworkEndpoint]*composite.NetworkEndpoint) (map[negtypes.NetworkEndpoint]*composite.NetworkEndpoint, error) {
 	filterCancelledDetaches := operation == detachOp && s.enableL4NEGDetachCancel && s.endpointsCalculator.Mode() == negtypes.L4LocalMode
 	for i, batch := range batches {
@@ -976,6 +980,11 @@ func (s *transactionSyncer) applyEndpointBatches(operation transactionOp, negLoc
 		}
 		if err := s.operationInternal(operation, negLocation, batch, s.logger); err != nil {
 			return mergeEndpointBatches(batches[i:]), err
+		}
+		// Leave the last batch for the caller so it can clear transactions and
+		// trigger the follow-up sync atomically under one syncLock.
+		if i == len(batches)-1 {
+			return batch, nil
 		}
 		s.syncLock.Lock()
 		s.clearTransactions(operation, batch)
@@ -1014,9 +1023,9 @@ func nonEmptyEndpointSets(endpointMap map[negtypes.NEGLocation]negtypes.NetworkE
 	return count
 }
 
-// operationInternal executes NEG API call and commits the transactions
-// It will record events when operations are completed
-// If error occurs or any transaction entry requires reconciliation, it will trigger resync
+// operationInternal executes a single NEG attach or detach API call, publishes
+// operation metrics, records Kubernetes events, and sets errorState on invalid
+// endpoint batch responses.
 func (s *transactionSyncer) operationInternal(operation transactionOp, negLocation negtypes.NEGLocation, networkEndpointMap map[negtypes.NetworkEndpoint]*composite.NetworkEndpoint, logger klog.Logger) error {
 	var err error
 	start := time.Now()
@@ -1037,34 +1046,35 @@ func (s *transactionSyncer) operationInternal(operation transactionOp, negLocati
 		err = s.cloud.DetachNetworkEndpoints(negName, zone, networkEndpoints, s.NegSyncerKey.GetAPIVersion(), logger)
 	}
 
+	// Publish operation latency before taking syncLock so lock contention with
+	// an in-progress sync is not counted as GCE API duration.
+	s.negMetrics.PublishNegOperationMetrics(operation.String(), string(s.NegSyncerKey.NegType), string(s.NegSyncerKey.GetAPIVersion()), err, len(networkEndpointMap), start)
+
 	if err == nil {
 		s.recordEvent(v1.EventTypeNormal, operation.String(), fmt.Sprintf("%s %d network endpoint(s) (NEG %q in zone %q)", operation.String(), len(networkEndpointMap), negName, zone))
-		s.syncLock.Lock()
-		inErrorState := s.inErrorState()
-		s.syncLock.Unlock()
-		s.syncMetricsCollector.UpdateSyncerStatusInMetrics(s.NegSyncerKey, nil, inErrorState)
-	} else {
-		s.recordEvent(v1.EventTypeWarning, operation.String()+"Failed", fmt.Sprintf("Failed to %s %d network endpoint(s) (NEG %q in zone %q): %v", operation.String(), len(networkEndpointMap), negName, zone, err))
-		err = checkEndpointBatchErr(err, operation)
-		syncErr := negtypes.ClassifyError(err)
-		// If the API call fails for invalid endpoint update request in any goroutine,
-		// we would set error state and retry. For successful calls, we won't update
-		// error state, so its value won't be overwritten within API call go routines.
-		s.syncLock.Lock()
-		if syncErr.IsErrorState {
-			s.logger.Error(err, "Detected unexpected error when checking endpoint update response", "operation", operation)
-			s.logger.Info("Enter degraded mode", "reason", syncErr.Reason)
-			if s.enableDegradedMode {
-				s.recordEvent(v1.EventTypeWarning, "EnterDegradedMode", fmt.Sprintf("Entering degraded mode for NEG %s due to sync err: %v", s.NegSyncerKey.String(), syncErr))
-			}
-			s.setErrorState()
-		}
-		inErrorState := s.inErrorState()
-		s.syncLock.Unlock()
-		s.syncMetricsCollector.UpdateSyncerStatusInMetrics(s.NegSyncerKey, syncErr, inErrorState)
+		s.syncMetricsCollector.UpdateSyncerStatusInMetrics(s.NegSyncerKey, nil, s.inErrorState())
+		return nil
 	}
 
-	s.negMetrics.PublishNegOperationMetrics(operation.String(), string(s.NegSyncerKey.NegType), string(s.NegSyncerKey.GetAPIVersion()), err, len(networkEndpointMap), start)
+	s.recordEvent(v1.EventTypeWarning, operation.String()+"Failed", fmt.Sprintf("Failed to %s %d network endpoint(s) (NEG %q in zone %q): %v", operation.String(), len(networkEndpointMap), negName, zone, err))
+	err = checkEndpointBatchErr(err, operation)
+	syncErr := negtypes.ClassifyError(err)
+	// Only invalid endpoint batch errors enter error state; other failures leave
+	// errorState unchanged without taking syncLock.
+	if !syncErr.IsErrorState {
+		s.syncMetricsCollector.UpdateSyncerStatusInMetrics(s.NegSyncerKey, syncErr, s.inErrorState())
+		return err
+	}
+
+	s.logger.Error(err, "Detected unexpected error when checking endpoint update response", "operation", operation)
+	s.syncLock.Lock()
+	defer s.syncLock.Unlock()
+	s.logger.Info("Enter degraded mode", "reason", syncErr.Reason)
+	if s.enableDegradedMode {
+		s.recordEvent(v1.EventTypeWarning, "EnterDegradedMode", fmt.Sprintf("Entering degraded mode for NEG %s due to sync err: %v", s.NegSyncerKey.String(), syncErr))
+	}
+	s.setErrorState()
+	s.syncMetricsCollector.UpdateSyncerStatusInMetrics(s.NegSyncerKey, syncErr, true)
 	return err
 }
 

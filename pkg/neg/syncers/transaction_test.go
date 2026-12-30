@@ -20,20 +20,24 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"reflect"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/gke-enterprise-mt/pkg/mtmetrics"
 	nodetopologyv1 "github.com/GoogleCloudPlatform/gke-networking-api/apis/nodetopology/v1"
 	"github.com/GoogleCloudPlatform/k8s-cloud-provider/pkg/cloud"
 	"github.com/GoogleCloudPlatform/k8s-cloud-provider/pkg/cloud/filter"
 	"github.com/GoogleCloudPlatform/k8s-cloud-provider/pkg/cloud/meta"
 	"github.com/google/go-cmp/cmp"
+	"github.com/prometheus/client_golang/prometheus"
 	"google.golang.org/api/compute/v1"
 	"google.golang.org/api/googleapi"
 	corev1 "k8s.io/api/core/v1"
@@ -1228,6 +1232,7 @@ func TestApplyEndpointBatchesSkipsCancelledDetaches(t *testing.T) {
 		desc             string
 		onFirstBatch     func(s *transactionSyncer)
 		wantRequests     [][]string
+		wantPendingIPs   []string
 		wantRemainingIPs []string
 		wantTransactions func() networkEndpointTransactionTable
 	}{
@@ -1237,6 +1242,7 @@ func TestApplyEndpointBatchesSkipsCancelledDetaches(t *testing.T) {
 				s.transactions.Put(ep21, attachEntry)
 			},
 			wantRequests:     [][]string{{"10.0.0.1", "10.0.0.2"}, {"10.0.1.2"}},
+			wantPendingIPs:   []string{"10.0.1.2"},
 			wantRemainingIPs: []string{"10.0.1.1"},
 			wantTransactions: func() networkEndpointTransactionTable {
 				table := NewTransactionTable()
@@ -1251,6 +1257,7 @@ func TestApplyEndpointBatchesSkipsCancelledDetaches(t *testing.T) {
 				s.clearTransactions(attachOp, map[negtypes.NetworkEndpoint]*composite.NetworkEndpoint{ep21: nil})
 			},
 			wantRequests:     [][]string{{"10.0.0.1", "10.0.0.2"}, {"10.0.1.2"}},
+			wantPendingIPs:   []string{"10.0.1.2"},
 			wantRemainingIPs: []string{"10.0.1.1"},
 			wantTransactions: NewTransactionTable,
 		},
@@ -1262,6 +1269,7 @@ func TestApplyEndpointBatchesSkipsCancelledDetaches(t *testing.T) {
 				s.clearTransactions(attachOp, map[negtypes.NetworkEndpoint]*composite.NetworkEndpoint{ep21: nil, ep22: nil})
 			},
 			wantRequests:     [][]string{{"10.0.0.1", "10.0.0.2"}},
+			wantPendingIPs:   nil,
 			wantRemainingIPs: []string{"10.0.1.1", "10.0.1.2"},
 			wantTransactions: NewTransactionTable,
 		},
@@ -1322,10 +1330,33 @@ func TestApplyEndpointBatchesSkipsCancelledDetaches(t *testing.T) {
 
 			loc := negtypes.NEGLocation{Zone: testZone1, Subnet: defaultTestSubnet}
 			pending, err := transactionSyncer.applyEndpointBatches(detachOp, loc, batches)
-			if err != nil || len(pending) != 0 {
-				t.Fatalf("applyEndpointBatches() = %v, %v, want no pending endpoints and nil error", pending, err)
+			if err != nil {
+				t.Fatalf("applyEndpointBatches() err = %v, want nil", err)
 			}
+			var gotPendingIPs []string
+			for ep := range pending {
+				gotPendingIPs = append(gotPendingIPs, ep.IP)
+			}
+			sort.Strings(gotPendingIPs)
+			if diff := cmp.Diff(tc.wantPendingIPs, gotPendingIPs); diff != "" {
+				t.Errorf("applyEndpointBatches() pending endpoints mismatch (-want +got):\n%s", diff)
+			}
+			if len(tc.wantPendingIPs) == 0 && pending != nil {
+				t.Errorf("applyEndpointBatches() pending = %v, want nil when last batch is empty", pending)
+			}
+			// Verify intermediate batch 0 was cleared early while the last batch
+			// remains in transactions for the caller to clear.
 			transactionSyncer.syncLock.Lock()
+			for ep := range batches[0] {
+				if tr, ok := transactionSyncer.transactions.Get(ep); ok {
+					t.Errorf("applyEndpointBatches() left intermediate batch endpoint %v in transactions (%v)", ep, tr)
+				}
+			}
+			for ep := range pending {
+				if _, ok := transactionSyncer.transactions.Get(ep); !ok {
+					t.Errorf("applyEndpointBatches() cleared last-batch endpoint %v before caller commit", ep)
+				}
+			}
 			transactionSyncer.clearTransactions(detachOp, pending)
 			transactionSyncer.syncLock.Unlock()
 
@@ -1346,6 +1377,235 @@ func TestApplyEndpointBatchesSkipsCancelledDetaches(t *testing.T) {
 			}
 			validateTransactionTableEquality(t, tc.desc, transactionSyncer.transactions, tc.wantTransactions())
 		})
+	}
+}
+
+func TestApplyEndpointBatchesEmpty(t *testing.T) {
+	t.Parallel()
+	s := &transactionSyncer{}
+	loc := negtypes.NEGLocation{Zone: testZone1, Subnet: defaultTestSubnet}
+	if pending, err := s.applyEndpointBatches(attachOp, loc, nil); err != nil || pending != nil {
+		t.Fatalf("applyEndpointBatches(nil) = %v, %v, want nil, nil", pending, err)
+	}
+}
+
+func newTestTransactionSyncerWithMetrics(t *testing.T) (*prometheus.Registry, *cloud.MockGCE, *transactionSyncer) {
+	t.Helper()
+	reg := prometheus.NewRegistry()
+	negMetrics, err := metrics.NewNegMetricsWithFactory(mtmetrics.NewStdMetricFactory(reg))
+	if err != nil {
+		t.Fatalf("NewNegMetricsWithFactory() = %v, want nil", err)
+	}
+	testCtx := negtypes.NewTestContext()
+	testCtx.NegMetrics = negMetrics
+
+	fakeGCE := gce.NewFakeGCECloud(test.DefaultTestClusterValues())
+	fakeCloud := negtypes.NewAdapter(fakeGCE, negMetrics)
+	_, transactionSyncer, err := newTestTransactionSyncerWithCustomContext(fakeCloud, negtypes.VmIpPortEndpointType, "", testCtx)
+	if err != nil {
+		t.Fatalf("newTestTransactionSyncerWithCustomContext() = %v, want nil", err)
+	}
+	return reg, fakeGCE.Compute().(*cloud.MockGCE), transactionSyncer
+}
+
+func hasOperationDurationSample(reg *prometheus.Registry, operation, result string) (bool, error) {
+	mfs, err := reg.Gather()
+	if err != nil {
+		return false, err
+	}
+	for _, mf := range mfs {
+		if mf.GetName() != "neg_controller_neg_operation_duration_seconds" {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			if m.GetHistogram().GetSampleCount() != 1 {
+				continue
+			}
+			metricLabels := map[string]string{}
+			for _, lp := range m.GetLabel() {
+				metricLabels[lp.GetName()] = lp.GetValue()
+			}
+			if metricLabels["operation"] == operation && metricLabels["result"] == result {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// TestApplyEndpointBatchesSingleBatchDoesNotAcquireSyncLock verifies that on
+// single-batch attach/detach success and non-error-state failures, neither
+// operationInternal nor applyEndpointBatches acquires syncLock, concurrent
+// errorState writes stay race-free, operation latency is published, and the
+// batch is returned uncleared.
+func TestApplyEndpointBatchesSingleBatchDoesNotAcquireSyncLock(t *testing.T) {
+	t.Parallel()
+	testCases := []struct {
+		desc       string
+		op         transactionOp
+		opErr      error
+		wantResult string
+	}{
+		{desc: "single-batch attach succeeds", op: attachOp, wantResult: "success"},
+		{desc: "single-batch detach succeeds", op: detachOp, wantResult: "success"},
+		{
+			desc:       "single-batch attach non-error-state failure",
+			op:         attachOp,
+			opErr:      &googleapi.Error{Code: http.StatusInternalServerError, Message: "backend error"},
+			wantResult: "error",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			reg, mockGCE, transactionSyncer := newTestTransactionSyncerWithMetrics(t)
+
+			endpointSet := generateEndpointSet(net.ParseIP("10.0.0.0"), 2, testInstance1, "80")
+			batch, err := makeEndpointBatch(endpointSet, negtypes.VmIpPortEndpointType, labels.EndpointPodLabelMap{}, klog.TODO())
+			if err != nil {
+				t.Fatalf("makeEndpointBatch() = %v, want nil", err)
+			}
+			wantPending := maps.Clone(batch)
+			entry := transactionEntry{Zone: testZone1, Subnet: defaultTestSubnet, Operation: tc.op}
+			for ep := range wantPending {
+				transactionSyncer.transactions.Put(ep, entry)
+			}
+
+			inOp := make(chan struct{})
+			releaseOp := make(chan struct{})
+			release := sync.OnceFunc(func() { close(releaseOp) })
+			mockGCE.MockNetworkEndpointGroups.AttachNetworkEndpointsHook = func(_ context.Context, _ *meta.Key, _ *compute.NetworkEndpointGroupsAttachEndpointsRequest, _ *cloud.MockNetworkEndpointGroups, _ ...cloud.Option) error {
+				close(inOp)
+				<-releaseOp
+				return tc.opErr
+			}
+			mockGCE.MockNetworkEndpointGroups.DetachNetworkEndpointsHook = func(_ context.Context, _ *meta.Key, _ *compute.NetworkEndpointGroupsDetachEndpointsRequest, _ *cloud.MockNetworkEndpointGroups, _ ...cloud.Option) error {
+				close(inOp)
+				<-releaseOp
+				return tc.opErr
+			}
+
+			var wg sync.WaitGroup
+			defer wg.Wait()
+			defer release()
+			transactionSyncer.syncLock.Lock()
+			defer transactionSyncer.syncLock.Unlock()
+
+			type result struct {
+				pending map[negtypes.NetworkEndpoint]*composite.NetworkEndpoint
+				err     error
+			}
+			done := make(chan result, 1)
+			loc := negtypes.NEGLocation{Zone: testZone1, Subnet: defaultTestSubnet}
+			batches := []map[negtypes.NetworkEndpoint]*composite.NetworkEndpoint{batch}
+			wg.Go(func() {
+				pending, err := transactionSyncer.applyEndpointBatches(tc.op, loc, batches)
+				done <- result{pending: pending, err: err}
+			})
+
+			timer := time.NewTimer(5 * time.Second)
+			defer timer.Stop()
+			select {
+			case <-inOp:
+			case res := <-done:
+				t.Fatalf("applyEndpointBatches(%v) returned before GCE call: pending=%v, err=%v", tc.op, res.pending, res.err)
+			case <-timer.C:
+				t.Fatalf("applyEndpointBatches(%v) blocked before GCE call while syncLock was held", tc.op)
+			}
+
+			// Release the GCE call and toggle errorState concurrently while
+			// holding syncLock so -race exercises atomic.Bool reads in operationInternal.
+			release()
+			transactionSyncer.setErrorState()
+			transactionSyncer.resetErrorState()
+
+			var res result
+			select {
+			case res = <-done:
+			case <-timer.C:
+				t.Fatalf("applyEndpointBatches(%v) blocked while syncLock was held", tc.op)
+			}
+
+			if !errors.Is(res.err, tc.opErr) {
+				t.Fatalf("applyEndpointBatches(%v) err = %v, want %v", tc.op, res.err, tc.opErr)
+			}
+			if diff := cmp.Diff(wantPending, res.pending); diff != "" {
+				t.Errorf("applyEndpointBatches(%v) pending endpoints mismatch (-want +got):\n%s", tc.op, diff)
+			}
+			for ep := range wantPending {
+				if _, ok := transactionSyncer.transactions.Get(ep); !ok {
+					t.Errorf("applyEndpointBatches(%v) cleared transaction for %v before caller commit", tc.op, ep)
+				}
+			}
+			if ok, err := hasOperationDurationSample(reg, tc.op.String(), tc.wantResult); err != nil || !ok {
+				t.Errorf("hasOperationDurationSample(%q, %q) = %v, %v, want true, nil", tc.op.String(), tc.wantResult, ok, err)
+			}
+			if transactionSyncer.inErrorState() {
+				t.Errorf("applyEndpointBatches(%v) set errorState = true, want false", tc.op)
+			}
+		})
+	}
+}
+
+// TestOperationInternalPublishesMetricsBeforeSyncLockOnErrorState verifies that
+// operationInternal publishes neg_controller_neg_operation_duration_seconds
+// with result="error" before blocking on syncLock to set errorState on HTTP 400.
+func TestOperationInternalPublishesMetricsBeforeSyncLockOnErrorState(t *testing.T) {
+	t.Parallel()
+	reg, mockGCE, transactionSyncer := newTestTransactionSyncerWithMetrics(t)
+
+	batch, err := makeEndpointBatch(generateEndpointSet(net.ParseIP("10.0.0.0"), 1, testInstance1, "80"), negtypes.VmIpPortEndpointType, labels.EndpointPodLabelMap{}, klog.TODO())
+	if err != nil {
+		t.Fatalf("makeEndpointBatch() = %v, want nil", err)
+	}
+	mockGCE.MockNetworkEndpointGroups.AttachNetworkEndpointsHook = func(_ context.Context, _ *meta.Key, _ *compute.NetworkEndpointGroupsAttachEndpointsRequest, _ *cloud.MockNetworkEndpointGroups, _ ...cloud.Option) error {
+		return &googleapi.Error{Code: http.StatusBadRequest, Message: "invalid endpoint"}
+	}
+
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	transactionSyncer.syncLock.Lock()
+	unlock := sync.OnceFunc(transactionSyncer.syncLock.Unlock)
+	defer unlock()
+
+	errCh := make(chan error, 1)
+	loc := negtypes.NEGLocation{Zone: testZone1, Subnet: defaultTestSubnet}
+	wg.Go(func() {
+		errCh <- transactionSyncer.operationInternal(attachOp, loc, batch, klog.TODO())
+	})
+
+	pollErr := wait.PollUntilContextTimeout(t.Context(), 5*time.Millisecond, 5*time.Second, true, func(_ context.Context) (bool, error) {
+		return hasOperationDurationSample(reg, transactionOp(attachOp).String(), "error")
+	})
+	if pollErr != nil {
+		t.Fatalf("operationInternal() did not publish neg_controller_neg_operation_duration_seconds before acquiring syncLock: %v", pollErr)
+	}
+	if transactionSyncer.inErrorState() {
+		t.Errorf("operationInternal() set errorState while syncLock was held")
+	}
+	select {
+	case err := <-errCh:
+		t.Fatalf("operationInternal() returned %v while syncLock was held", err)
+	default:
+	}
+
+	unlock()
+
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, negtypes.ErrInvalidEPAttach) {
+			t.Errorf("operationInternal() err = %v, want %v", err, negtypes.ErrInvalidEPAttach)
+		}
+	case <-timer.C:
+		t.Fatal("operationInternal() did not return after syncLock was released")
+	}
+	if !transactionSyncer.inErrorState() {
+		t.Errorf("operationInternal() left inErrorState() = false after HTTP 400, want true")
+	}
+	if ok, err := hasOperationDurationSample(reg, transactionOp(attachOp).String(), "error"); err != nil || !ok {
+		t.Errorf("hasOperationDurationSample(%q, %q) after return = %v, %v, want true, nil", transactionOp(attachOp).String(), "error", ok, err)
 	}
 }
 
@@ -1490,8 +1750,8 @@ func TestSyncNeedInit(t *testing.T) {
 
 // TestSyncNetworkEndpointsBatches verifies that the endpoints of one NEG are
 // sent in batches of at most MAX_NETWORK_ENDPOINTS_PER_BATCH endpoints, one
-// request at a time, that the transactions of a batch are cleared as soon as
-// its request succeeds, and that a failed request stops the remaining batches.
+// request at a time, that intermediate batches are cleared as soon as their
+// request succeeds, and that a failed request stops the remaining batches.
 func TestSyncNetworkEndpointsBatches(t *testing.T) {
 	t.Parallel()
 	testCases := []struct {
