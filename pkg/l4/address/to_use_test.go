@@ -21,6 +21,7 @@ const (
 	reservedIPv4Name = "reserved-ipv4"
 	reservedIPv4     = "35.193.28.0"
 	notReservedIPv4  = "35.193.28.1"
+	otherIPv4        = "35.193.28.2"
 	reservedIPv6Name = "reserved-ipv6"
 	reservedIPv6     = "2001:db8::1"
 	notReservedIPv6  = "2001:db8::2"
@@ -165,6 +166,67 @@ func TestIPv4ToUse(t *testing.T) {
 			}
 			if name != tc.name {
 				t.Errorf("address.IPv4ToUse(_) = %q, want %q", name, tc.name)
+			}
+		})
+	}
+}
+
+func TestExternalIPv4ToUse(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		desc          string
+		svc           *apiv1.Service
+		existingRules []*composite.ForwardingRule
+		wantIP        string
+		wantName      string
+	}{
+		{
+			desc:     "no rule and nothing in the spec",
+			svc:      &apiv1.Service{},
+			wantIP:   "",
+			wantName: "",
+		},
+		{
+			desc: "first existing rule with an IP",
+			svc:  &apiv1.Service{},
+			existingRules: []*composite.ForwardingRule{
+				nil,
+				{Name: "no-ip"},
+				{Name: "tcp", IPAddress: notReservedIPv4},
+				{Name: "udp", IPAddress: otherIPv4},
+			},
+			wantIP:   notReservedIPv4,
+			wantName: "",
+		},
+		{
+			desc:          ".Spec.LoadBalancerIP over the IP of a rule",
+			svc:           &apiv1.Service{Spec: apiv1.ServiceSpec{LoadBalancerIP: reservedIPv4}},
+			existingRules: []*composite.ForwardingRule{{Name: "tcp", IPAddress: notReservedIPv4}},
+			wantIP:        reservedIPv4,
+			wantName:      "",
+		},
+		{
+			desc: "static address annotation",
+			svc: &apiv1.Service{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
+				"networking.gke.io/load-balancer-ip-addresses": reservedIPv4Name,
+			}}},
+			existingRules: []*composite.ForwardingRule{{Name: "tcp", IPAddress: notReservedIPv4}},
+			wantIP:        reservedIPv4,
+			wantName:      reservedIPv4Name,
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			t.Parallel()
+			cloud, recorder := arrangeIPv4(t)
+
+			ip, name, err := address.ExternalIPv4ToUse(cloud, recorder, tc.svc, tc.existingRules)
+			if err != nil {
+				t.Fatalf("address.ExternalIPv4ToUse() returned error %v, want nil", err)
+			}
+			if ip != tc.wantIP || name != tc.wantName {
+				t.Errorf("address.ExternalIPv4ToUse() = %q, %q, want %q, %q", ip, name, tc.wantIP, tc.wantName)
 			}
 		})
 	}
