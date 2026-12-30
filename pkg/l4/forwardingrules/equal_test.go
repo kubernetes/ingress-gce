@@ -489,6 +489,12 @@ func TestEqualIPv6(t *testing.T) {
 		Subnetwork:          "http://www.googleapis.com/projects/test/regions/us-central1/subnetworks/cluster-subnet",
 	}
 
+	fwdRuleWithIP := func(ip string) *composite.ForwardingRule {
+		cp := *tcpFwdRule
+		cp.IPAddress = ip
+		return &cp
+	}
+
 	testCases := []struct {
 		desc        string
 		oldFwdRule  *composite.ForwardingRule
@@ -496,16 +502,52 @@ func TestEqualIPv6(t *testing.T) {
 		expectEqual bool
 	}{
 		{
-			desc:        "empty and non empty ip should be equal",
+			desc:        "both empty ip should be equal",
 			oldFwdRule:  emptyAddressFwdRule,
-			newFwdRule:  tcpFwdRule,
+			newFwdRule:  emptyAddressFwdRule,
 			expectEqual: true,
 		},
 		{
-			desc:        "forwarding rules different only in ips should be equal",
+			desc:        "empty and non empty ip should not be equal",
+			oldFwdRule:  emptyAddressFwdRule,
+			newFwdRule:  tcpFwdRule,
+			expectEqual: false,
+		},
+		{
+			desc:        "non empty and empty ip should not be equal",
+			oldFwdRule:  tcpFwdRule,
+			newFwdRule:  emptyAddressFwdRule,
+			expectEqual: false,
+		},
+		{
+			desc:        "forwarding rules different only in ips should not be equal",
 			oldFwdRule:  tcpFwdRule,
 			newFwdRule:  tcpFwdRuleIP2,
+			expectEqual: false,
+		},
+		{
+			desc:        "same ipv6 with cidr suffix vs bare canonical ip should be equal",
+			oldFwdRule:  tcpFwdRule,
+			newFwdRule:  fwdRuleWithIP("::1"),
 			expectEqual: true,
+		},
+		{
+			desc:        "same ipv6 cidrs differing in zero compression and hex case should be equal",
+			oldFwdRule:  fwdRuleWithIP("fd20:cba:4ee:1:0:9:0:0/96"),
+			newFwdRule:  fwdRuleWithIP("FD20:CBA:4ee:1:0:9::/96"),
+			expectEqual: true,
+		},
+		{
+			desc:        "same ipv6 with different explicit cidr prefix lengths should not be equal",
+			oldFwdRule:  fwdRuleWithIP("fd20:cba:4ee:1:0:9:0:0/96"),
+			newFwdRule:  fwdRuleWithIP("fd20:cba:4ee:1:0:9::/64"),
+			expectEqual: false,
+		},
+		{
+			desc:        "distinct malformed addresses sharing slash prefix should not be equal",
+			oldFwdRule:  fwdRuleWithIP("projects"),
+			newFwdRule:  fwdRuleWithIP("projects/p/addr-a"),
+			expectEqual: false,
 		},
 		{
 			desc:        "global access enabled",

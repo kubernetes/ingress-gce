@@ -30,8 +30,10 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	"k8s.io/ingress-gce/pkg/composite"
+	"k8s.io/ingress-gce/pkg/l4/annotations"
 	"k8s.io/ingress-gce/pkg/l4/forwardingrules"
 	"k8s.io/ingress-gce/pkg/network"
+	"k8s.io/ingress-gce/pkg/test"
 	"k8s.io/ingress-gce/pkg/utils"
 	"k8s.io/ingress-gce/pkg/utils/namer"
 	"k8s.io/klog/v2"
@@ -283,4 +285,82 @@ func ipV6ForwardingRuleDescription(t *testing.T, namespace, name string) string 
 		t.Errorf("failed to create forwarding rule description for service %s/%s", namespace, name)
 	}
 	return description
+}
+
+func TestL4NetLBEnsureIPv6ForwardingRuleAddressChange(t *testing.T) {
+	const bsLink = "http://www.googleapis.com/projects/test/regions/us-central1/backendServices/bs1"
+
+	testCases := []struct {
+		desc           string
+		existingIP     string
+		staticAddrName string
+		staticAddrIP   string
+		wantUpdate     l4utils.ResourceSyncStatus
+		wantIP         string
+	}{
+		{
+			desc:           "same IPv6 in non-canonical CIDR vs canonical static CIDR is unchanged",
+			existingIP:     "2600:1900:0:0:0:9:0:0/96",
+			staticAddrName: "static-v6-a",
+			staticAddrIP:   "2600:1900::9:0:0",
+			wantUpdate:     l4utils.ResourceResync,
+			wantIP:         "2600:1900:0:0:0:9:0:0/96",
+		},
+		{
+			desc:           "changed static IPv6 annotation recreates forwarding rule",
+			existingIP:     "2600:1900:0:0:0:9:0:0/96",
+			staticAddrName: "static-v6-b",
+			staticAddrIP:   "2600:1900::a:0:0",
+			wantUpdate:     l4utils.ResourceUpdate,
+			wantIP:         "2600:1900::a:0:0/96",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			svc := test.NewL4NetLBRBSDualStackService(corev1.ProtocolTCP, []corev1.IPFamily{corev1.IPv6Protocol}, corev1.ServiceExternalTrafficPolicyTypeCluster)
+			svc.Annotations[annotations.StaticL4AddressesAnnotationKey] = tc.staticAddrName
+			l4NetLB := mustSetupNetLBTestHandler(t, svc, []string{"test-node-1"})
+
+			addr := &compute.Address{
+				Name:             tc.staticAddrName,
+				Address:          tc.staticAddrIP,
+				IpVersion:        IPVersionIPv6,
+				PrefixLength:     96,
+				AddressType:      string(cloud.SchemeExternal),
+				NetworkTier:      cloud.NetworkTierPremium.ToGCEValue(),
+				Ipv6EndpointType: "NETLB",
+			}
+			if err := l4NetLB.cloud.ReserveRegionAddress(addr, l4NetLB.cloud.Region()); err != nil {
+				t.Fatalf("ReserveRegionAddress() err = %v, want nil", err)
+			}
+
+			existing := &composite.ForwardingRule{
+				Name:                l4NetLB.ipv6FRName(),
+				IPAddress:           tc.existingIP,
+				PortRange:           "8080-8080",
+				IPProtocol:          "TCP",
+				IpVersion:           IPVersionIPv6,
+				LoadBalancingScheme: string(cloud.SchemeExternal),
+				NetworkTier:         cloud.NetworkTierPremium.ToGCEValue(),
+				BackendService:      bsLink,
+				Subnetwork:          l4NetLB.networkInfo.SubnetworkURL,
+				Description:         ipV6ForwardingRuleDescription(t, svc.Namespace, svc.Name),
+			}
+			if err := l4NetLB.forwardingRules.Create(existing); err != nil {
+				t.Fatalf("forwardingRules.Create() err = %v, want nil", err)
+			}
+
+			fr, updated, err := l4NetLB.ensureIPv6ForwardingRule(bsLink)
+			if err != nil {
+				t.Fatalf("ensureIPv6ForwardingRule() err = %v, want nil", err)
+			}
+			if updated != tc.wantUpdate {
+				t.Errorf("ensureIPv6ForwardingRule() updated = %v, want %v", updated, tc.wantUpdate)
+			}
+			if fr.IPAddress != tc.wantIP {
+				t.Errorf("ensureIPv6ForwardingRule() IPAddress = %q, want %q", fr.IPAddress, tc.wantIP)
+			}
+		})
+	}
 }
