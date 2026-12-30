@@ -38,18 +38,25 @@ cd "${_tmp}"
 # Update generated code inside the temporary worktree rather than any host GOPATH checkout.
 GOMODCACHE="$(go env GOMODCACHE)" GOPATH="${_gopath}" hack/update-codegen.sh
 
-# Test for diffs, ignoring copyright year-only changes in generated headers
+# Test for diffs, ignoring copyright year-only changes in generated headers.
 COPYRIGHT_YEAR_REGEX='^Copyright [0-9]{4} The Kubernetes Authors\.$'
-diff_output=$(git diff -I"${COPYRIGHT_YEAR_REGEX}")
+# As well as protoc, protoc-gen-go, or protoc-gen-go-grpc version-only changes in generated *.pb.go headers.
+# Other changes inside .pb.go that are not version will trigger a need to rerun update-codegen.
+PROTOC_VERSION_REGEX='^// ([[:blank:]]+|- )protoc(-gen-go(-grpc)?)?[[:blank:]]+v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z._+-]+)?$'
+
+non_pb_diff=$(git diff -I"${COPYRIGHT_YEAR_REGEX}" -- . ':(exclude)*.pb.go')
+pb_diff=$(git diff -I"${COPYRIGHT_YEAR_REGEX}" -I"${PROTOC_VERSION_REGEX}" -- '*.pb.go')
 untracked_files=$(git ls-files --others --exclude-standard)
-if [[ -n "${diff_output}" || -n "${untracked_files}" ]]; then
+if [[ -n "${non_pb_diff}" || -n "${pb_diff}" || -n "${untracked_files}" ]]; then
   if [[ -n "${untracked_files}" ]]; then
     echo "Untracked generated files:" >&2
     echo "${untracked_files}" >&2
   fi
-  if [[ -n "${diff_output}" ]]; then
-    git diff --name-status -I"${COPYRIGHT_YEAR_REGEX}" >&2
-    echo "${diff_output}" >&2
+  if [[ -n "${non_pb_diff}" ]]; then
+    echo "${non_pb_diff}" >&2
+  fi
+  if [[ -n "${pb_diff}" ]]; then
+    echo "${pb_diff}" >&2
   fi
   echo "Generated files need to be updated" >&2
   echo "Please run 'make generate'" >&2
