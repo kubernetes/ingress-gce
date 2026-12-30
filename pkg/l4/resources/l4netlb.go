@@ -811,20 +811,20 @@ func (l4netlb *L4NetLB) deleteIPv4ResourcesAnnotationBased(result *L4NetLBSyncRe
 		if err = l4netlb.mixedManager.DeleteIPv4(); err != nil {
 			l4netlb.svcLogger.Error(err, "Failed to delete mixed protocol forwarding rules for NetLB RBS service")
 		}
-	}
 
-	// Deleting non-existent address do not print error audit logs, and we don't store address in annotations
-	// that's why we can delete it without checking annotation
-	err := l4netlb.deleteIPv4Address()
-	if err != nil {
-		l4netlb.svcLogger.Error(err, "Failed to delete address for NetLB RBS service")
-		result.Error = err
-		result.GCEResourceInError = annotations.AddressResource
+		// Managed IPv4 addresses have no dedicated annotation; gate sync-time
+		// cleanup on the IPv4 forwarding rule annotation (Service deletion
+		// passes shouldIgnoreAnnotations=true).
+		if err := l4netlb.deleteIPv4Address(); err != nil {
+			l4netlb.svcLogger.Error(err, "Failed to delete address for NetLB RBS service")
+			result.Error = err
+			result.GCEResourceInError = annotations.AddressResource
+		}
 	}
 
 	// delete firewall rule allowing load balancer source ranges
 	if shouldIgnoreAnnotations || l4netlb.hasAnnotation(annotations.FirewallRuleKey) {
-		err = l4netlb.deleteIPv4NodesFirewall()
+		err := l4netlb.deleteIPv4NodesFirewall()
 		if err != nil {
 			l4netlb.svcLogger.Error(err, "Failed to delete firewall rule for NetLB RBS service")
 			result.GCEResourceInError = annotations.FirewallRuleResource
@@ -832,7 +832,7 @@ func (l4netlb *L4NetLB) deleteIPv4ResourcesAnnotationBased(result *L4NetLBSyncRe
 		}
 	}
 	if shouldIgnoreAnnotations || l4netlb.hasAnnotation(annotations.FirewallRuleDenyKey) {
-		err = cleanUpDenyFirewallRule(l4netlb.cloud, l4netlb.namer.L4FirewallDeny(l4netlb.Service.Namespace, l4netlb.Service.Name), l4netlb.svcLogger)
+		err := cleanUpDenyFirewallRule(l4netlb.cloud, l4netlb.namer.L4FirewallDeny(l4netlb.Service.Namespace, l4netlb.Service.Name), l4netlb.svcLogger)
 		if err != nil {
 			l4netlb.svcLogger.Error(err, "Failed to delete deny firewall rule for NetLB RBS service")
 			result.GCEResourceInError = annotations.FirewallDenyRuleResource

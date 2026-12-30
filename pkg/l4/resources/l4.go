@@ -278,15 +278,15 @@ func (l4 *L4) deleteIPv4ResourcesAnnotationBased(result *L4ILBSyncResult, should
 			result.Error = err
 			result.GCEResourceInError = annotations.ForwardingRuleResource
 		}
-	}
 
-	// Deleting non-existent address do not print error audit logs, and we don't store address in annotations
-	// that's why we can delete it without checking annotation
-	err := l4.deleteIPv4Address()
-	if err != nil {
-		l4.svcLogger.Error(err, "Failed to delete address for internal loadbalancer service")
-		result.Error = err
-		result.GCEResourceInError = annotations.AddressResource
+		// Managed IPv4 addresses have no dedicated annotation; gate sync-time
+		// cleanup on the IPv4 forwarding rule annotation (Service deletion
+		// passes shouldIgnoreAnnotations=true).
+		if err := l4.deleteIPv4Address(); err != nil {
+			l4.svcLogger.Error(err, "Failed to delete address for internal loadbalancer service")
+			result.Error = err
+			result.GCEResourceInError = annotations.AddressResource
+		}
 	}
 
 	// delete firewall rule allowing load balancer source ranges
