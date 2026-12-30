@@ -31,6 +31,7 @@ const (
 // Namer is used to get names for forwarding rules.
 type Namer interface {
 	L4ForwardingRule(namespace, name, protocol string) string
+	L4NetLBPrimaryForwardingRule(serviceUID string) string
 }
 
 // Provider is the interface for the ForwardingRules provider.
@@ -88,6 +89,7 @@ func (m *MixedManagerNetLB) EnsureIPv4(backendServiceLink string) (EnsureNetLBRe
 		Recorder:              m.Recorder,
 		Logger:                m.Logger,
 		Service:               m.Service,
+		Name:                  m.nameLegacy(),
 		ExistingRules:         []*composite.ForwardingRule{existing.Legacy, existing.TCP, existing.UDP, existing.L3},
 		ForwardingRuleDeleter: m.Provider,
 	})
@@ -434,7 +436,10 @@ func (m *MixedManagerNetLB) name(protocol string) string {
 }
 
 func (m *MixedManagerNetLB) nameLegacy() string {
-	return utils.LegacyForwardingRuleName(m.Service)
+	if m.Namer == nil {
+		return utils.LegacyForwardingRuleName(m.Service)
+	}
+	return m.Namer.L4NetLBPrimaryForwardingRule(string(m.Service.UID))
 }
 
 func (m *MixedManagerNetLB) recordEventf(messageFmt string, args ...any) {
