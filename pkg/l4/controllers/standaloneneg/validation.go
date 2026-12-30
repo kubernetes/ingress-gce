@@ -21,14 +21,21 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/GoogleCloudPlatform/k8s-cloud-provider/pkg/cloud"
 	"github.com/GoogleCloudPlatform/k8s-cloud-provider/pkg/cloud/meta"
 	v1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/ingress-gce/pkg/composite"
 	l4utils "k8s.io/ingress-gce/pkg/l4/utils"
 	"k8s.io/klog/v2"
+)
+
+const (
+	minPort = 1
+	maxPort = 65535
 )
 
 var (
@@ -57,14 +64,22 @@ func isFRProtocolSupported(protocol string) bool {
 }
 
 // validateForwardingRule checks that the forwarding rule is supported and
-// compatible with the service, returning its canonical VIP addresses.
-func validateForwardingRule(svc *v1.Service, fr *composite.ForwardingRule, frName string) ([]string, error) {
+// compatible with the service, returning its canonical VIP addresses and any
+// non-blocking warnings.
+func validateForwardingRule(svc *v1.Service, fr *composite.ForwardingRule, frName string) ([]string, []syncWarning, error) {
 	var errs []error
+	var warnings []syncWarning
 	if !isSchemeSupported(fr.LoadBalancingScheme) {
 		errs = append(errs, l4utils.NewUnsupportedLoadBalancingSchemeError(frName, fr.LoadBalancingScheme, supportedLBSchemes))
 	}
 	if !isFRProtocolSupported(fr.IPProtocol) {
 		errs = append(errs, l4utils.NewUnsupportedProtocolError(frName, fr.IPProtocol, supportedFRProtocols))
+	} else {
+		portWarnings, portErr := validateForwardingRulePorts(svc, fr, frName)
+		if portErr != nil {
+			errs = append(errs, portErr)
+		}
+		warnings = append(warnings, portWarnings...)
 	}
 	if len(fr.IPAddresses) > 2 {
 		errs = append(errs, fmt.Errorf("forwarding rule %s has more than 2 IP addresses", frName))
@@ -75,7 +90,7 @@ func validateForwardingRule(svc *v1.Service, fr *composite.ForwardingRule, frNam
 	} else if frFamily != "" && !isIPFamilyEnabled(svc, frFamily) {
 		errs = append(errs, l4utils.NewIPFamilyMismatchError(frName, frFamily))
 	}
-	return vips, errors.Join(errs...)
+	return vips, warnings, errors.Join(errs...)
 }
 
 // backendServiceKey returns the key of the backend service referenced by the
@@ -236,6 +251,147 @@ func isIPFamilyEnabled(svc *v1.Service, family v1.IPFamily) bool {
 	default:
 		return false
 	}
+}
+
+type portRange struct {
+	start int32
+	end   int32
+}
+
+func (r portRange) String() string {
+	if r.start == r.end {
+		return strconv.Itoa(int(r.start))
+	}
+	return fmt.Sprintf("%d-%d", r.start, r.end)
+}
+
+// parsePortRange parses a GCE forwarding rule port specification ("80" or "8080-8082").
+func parsePortRange(raw string) (portRange, error) {
+	trimmed := strings.TrimSpace(raw)
+	startStr, endStr, hasRange := strings.Cut(trimmed, "-")
+	start, err := parsePortNumber(startStr)
+	if err != nil {
+		return portRange{}, fmt.Errorf("invalid port %q: %w", raw, err)
+	}
+	end := start
+	if hasRange {
+		end, err = parsePortNumber(endStr)
+		if err != nil {
+			return portRange{}, fmt.Errorf("invalid port range %q: %w", raw, err)
+		}
+		if start > end {
+			return portRange{}, fmt.Errorf("invalid port range %q: start port %d > end port %d", raw, start, end)
+		}
+	}
+	return portRange{start: start, end: end}, nil
+}
+
+func parsePortNumber(s string) (int32, error) {
+	p, err := strconv.Atoi(s)
+	if err != nil || p < minPort || p > maxPort {
+		return 0, fmt.Errorf("port %q must be an integer between %d and %d", s, minPort, maxPort)
+	}
+	return int32(p), nil
+}
+
+// parseForwardingRulePorts extracts the port ranges of a forwarding rule.
+// If AllPorts is set or neither Ports nor PortRange is specified, allPorts is true.
+func parseForwardingRulePorts(fr *composite.ForwardingRule, frName string) (ranges []portRange, allPorts bool, err error) {
+	if len(fr.Ports) > 0 {
+		ranges = make([]portRange, 0, len(fr.Ports))
+		for _, p := range fr.Ports {
+			r, parseErr := parsePortRange(p)
+			if parseErr != nil {
+				return nil, false, fmt.Errorf("forwarding rule %s has %w", frName, parseErr)
+			}
+			ranges = append(ranges, r)
+		}
+		return ranges, false, nil
+	}
+	if fr.PortRange != "" {
+		r, parseErr := parsePortRange(fr.PortRange)
+		if parseErr != nil {
+			return nil, false, fmt.Errorf("forwarding rule %s has %w", frName, parseErr)
+		}
+		return []portRange{r}, false, nil
+	}
+	return nil, true, nil
+}
+
+// servicePortsForFRProtocol returns the service port numbers whose protocol is
+// compatible with the forwarding rule's IPProtocol (TCP, UDP, or L3_DEFAULT).
+func servicePortsForFRProtocol(svc *v1.Service, frProtocol string) sets.Set[int32] {
+	ports := sets.New[int32]()
+	for _, sp := range svc.Spec.Ports {
+		proto := sp.Protocol
+		if proto == "" {
+			proto = v1.ProtocolTCP
+		}
+		switch frProtocol {
+		case "TCP":
+			if proto == v1.ProtocolTCP {
+				ports.Insert(sp.Port)
+			}
+		case "UDP":
+			if proto == v1.ProtocolUDP {
+				ports.Insert(sp.Port)
+			}
+		case "L3_DEFAULT":
+			if proto == v1.ProtocolTCP || proto == v1.ProtocolUDP {
+				ports.Insert(sp.Port)
+			}
+		}
+	}
+	return ports
+}
+
+// validateForwardingRulePorts verifies that the forwarding rule's ports and
+// protocol match the service's exposed ports. If no port matches, an error is
+// returned (making the forwarding rule unusable). If some ports match and some
+// do not, a warning is returned while keeping the forwarding rule usable.
+func validateForwardingRulePorts(svc *v1.Service, fr *composite.ForwardingRule, frName string) ([]syncWarning, error) {
+	ranges, allPorts, err := parseForwardingRulePorts(fr, frName)
+	if err != nil {
+		return nil, err
+	}
+	svcPorts := servicePortsForFRProtocol(svc, fr.IPProtocol)
+	if allPorts {
+		if svcPorts.Len() == 0 {
+			return nil, fmt.Errorf("forwarding rule %s (%s) does not match any port of the service", frName, fr.IPProtocol)
+		}
+		return nil, nil
+	}
+
+	hasValidPort := false
+	var allSpecs []string
+	var unmatched []string
+	for _, r := range ranges {
+		spec := r.String()
+		allSpecs = append(allSpecs, spec)
+		matchedInRange := 0
+		for p := range svcPorts {
+			if r.start <= p && p <= r.end {
+				matchedInRange++
+			}
+		}
+		if matchedInRange > 0 {
+			hasValidPort = true
+		}
+		if matchedInRange < int(r.end-r.start+1) {
+			unmatched = append(unmatched, spec)
+		}
+	}
+
+	if !hasValidPort {
+		return nil, fmt.Errorf("forwarding rule %s (%s ports %s) does not match any port of the service", frName, fr.IPProtocol, strings.Join(allSpecs, ", "))
+	}
+	if len(unmatched) > 0 {
+		return []syncWarning{{
+			reason:  "UnmatchedForwardingRulePorts",
+			message: fmt.Sprintf("Forwarding rule %s (%s) forwards ports not exposed by the service: %s", frName, fr.IPProtocol, strings.Join(unmatched, ", ")),
+		}}, nil
+	}
+	return nil, nil
 }
 
 // healthCheckKey returns the key of the health check of the backend service.

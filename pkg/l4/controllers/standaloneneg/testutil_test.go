@@ -66,6 +66,7 @@ func standaloneSvc(frRefs string, opts ...svcOption) *v1.Service {
 			Type:                  v1.ServiceTypeLoadBalancer,
 			LoadBalancerClass:     &lbClass,
 			ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyLocal,
+			Ports:                 []v1.ServicePort{tcpPort(80)},
 		},
 	}
 	for _, opt := range opts {

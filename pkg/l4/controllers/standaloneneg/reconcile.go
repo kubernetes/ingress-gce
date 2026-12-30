@@ -164,20 +164,21 @@ func (c *Controller) resolveFR(fetcher *syncFetcher, svc *v1.Service, ref frRef,
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
-	vips, err := validateForwardingRule(svc, fr, ref.raw)
+	vips, warnings, err := validateForwardingRule(svc, fr, ref.raw)
 	if err != nil {
 		svcLogger.Error(err, "invalid forwarding rule", "frName", ref.raw)
 		return nil, nil, nil, nil, l4utils.NewUserError(err)
 	}
 
 	var bs *composite.BackendService
-	var warnings []syncWarning
 	bsKey, err := backendServiceKey(fr)
 	if err == nil {
 		bs, err = fetcher.backendService(fr.BackendService, bsKey)
 	}
 	if err == nil {
-		warnings, err = validateBackendServiceAttachment(bs, negs, svcLogger)
+		var bsWarnings []syncWarning
+		bsWarnings, err = validateBackendServiceAttachment(bs, negs, svcLogger)
+		warnings = append(warnings, bsWarnings...)
 	}
 	if err != nil {
 		// Backend services can be shared by multiple forwarding rules, the forwarding
