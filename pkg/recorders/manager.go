@@ -20,6 +20,7 @@ type Namespace = string
 type Manager struct {
 	recorderClient kubernetes.Interface
 	recorders      map[Namespace]record.EventRecorder
+	broadcasters   map[Namespace]record.EventBroadcaster
 	lock           sync.Mutex
 	logger         klog.Logger
 	// scheme is shared by all recorders. It is not modified after NewManager
@@ -31,6 +32,7 @@ func NewManager(recorderClient kubernetes.Interface, logger klog.Logger) *Manage
 	return &Manager{
 		recorderClient: recorderClient,
 		recorders:      make(map[Namespace]record.EventRecorder),
+		broadcasters:   make(map[Namespace]record.EventBroadcaster),
 		lock:           sync.Mutex{},
 		logger:         logger,
 		scheme:         newScheme(flags.F.EnablePSC, logger),
@@ -51,9 +53,24 @@ func (m *Manager) Recorder(ns Namespace) record.EventRecorder {
 		Interface: m.recorderClient.CoreV1().Events(ns),
 	})
 	rec := broadcaster.NewRecorder(m.scheme, apiv1.EventSource{Component: "loadbalancer-controller"})
+	m.broadcasters[ns] = broadcaster
 	m.recorders[ns] = rec
 
 	return rec
+}
+
+// Shutdown stops all EventBroadcaster goroutines created by this Manager and
+// clears its caches. Safe to call multiple times.
+func (m *Manager) Shutdown() {
+	m.lock.Lock()
+	broadcasters := m.broadcasters
+	m.broadcasters = make(map[Namespace]record.EventBroadcaster)
+	m.recorders = make(map[Namespace]record.EventRecorder)
+	m.lock.Unlock()
+
+	for _, b := range broadcasters {
+		b.Shutdown()
+	}
 }
 
 // newScheme returns a scheme with the types that events can be recorded for:
