@@ -66,6 +66,8 @@ func (t *syncerTester) sync() error {
 	return nil
 }
 
+func (t *syncerTester) resetNeedInit() {}
+
 func newSyncerTester() *syncerTester {
 	testNegName := "test-neg-name"
 	testContext := negtypes.NewTestContext()

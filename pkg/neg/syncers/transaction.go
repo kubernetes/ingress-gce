@@ -72,7 +72,7 @@ type transactionSyncer struct {
 	syncLock sync.Mutex
 	// needInit indicates if the NEG resources needed to be initialized.
 	// needInit will be set to true under 3 conditions:
-	// 1. transaction syncer is newly created
+	// 1. transaction syncer is newly created or restarted
 	// 2. the syncInternal function returns an error other than a quota error
 	// 3. a NEG operation fails, except for quota errors and for 400 Bad
 	//    Request errors of a sync that did not start in error state (see
@@ -274,6 +274,13 @@ type syncWave struct {
 	// pending is the number of transactions of the wave that have not been
 	// committed yet.
 	pending int
+}
+
+// resetNeedInit ensures the next sync re-verifies GCE NEGs and refreshes status.
+func (s *transactionSyncer) resetNeedInit() {
+	s.syncLock.Lock()
+	defer s.syncLock.Unlock()
+	s.needInit = true
 }
 
 func (s *transactionSyncer) sync() error {

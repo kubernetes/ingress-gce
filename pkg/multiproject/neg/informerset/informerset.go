@@ -13,6 +13,7 @@ import (
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/ingress-gce/pkg/multiproject/common/filteredinformer"
 	"k8s.io/ingress-gce/pkg/neg"
+	negtypes "k8s.io/ingress-gce/pkg/neg/types"
 	negbindingclient "k8s.io/ingress-gce/pkg/negbinding/client/clientset/versioned"
 	negbindinginformers "k8s.io/ingress-gce/pkg/negbinding/client/informers/externalversions"
 	svcnegclient "k8s.io/ingress-gce/pkg/svcneg/client/clientset/versioned"
@@ -76,7 +77,13 @@ func NewInformerSet(
 	}
 
 	// Create core Kubernetes informers from factory
-	infSet.Ingress = infSet.kubeFactory.Networking().V1().Ingresses().Informer()
+	ingressInformer := infSet.kubeFactory.Networking().V1().Ingresses().Informer()
+	if err := ingressInformer.AddIndexers(cache.Indexers{
+		negtypes.IngressServiceIndex: negtypes.IngressServiceIndexFunc,
+	}); err != nil {
+		klog.Fatalf("failed to add indexers to ingress informer: %v", err)
+	}
+	infSet.Ingress = ingressInformer
 	infSet.Service = infSet.kubeFactory.Core().V1().Services().Informer()
 	infSet.Pod = infSet.kubeFactory.Core().V1().Pods().Informer()
 	infSet.Node = infSet.kubeFactory.Core().V1().Nodes().Informer()

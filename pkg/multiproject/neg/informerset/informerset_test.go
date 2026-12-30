@@ -12,6 +12,7 @@ import (
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/ingress-gce/pkg/flags"
+	negtypes "k8s.io/ingress-gce/pkg/neg/types"
 	negbindingclient "k8s.io/ingress-gce/pkg/negbinding/client/clientset/versioned"
 	negbindingfake "k8s.io/ingress-gce/pkg/negbinding/client/clientset/versioned/fake"
 	svcnegclient "k8s.io/ingress-gce/pkg/svcneg/client/clientset/versioned"
@@ -132,6 +133,17 @@ func TestEndpointSlice_HasRequiredIndexers(t *testing.T) {
 	}
 	if _, ok := indexers[endpointslices.EndpointSlicesByServiceIndex]; !ok {
 		t.Errorf("EndpointSlice missing EndpointSlicesByServiceIndex indexer")
+	}
+
+	if inf.Ingress == nil {
+		t.Fatalf("Ingress informer must be initialized")
+	}
+	ingressIndexers := inf.Ingress.GetIndexer().GetIndexers()
+	if _, ok := ingressIndexers[cache.NamespaceIndex]; !ok {
+		t.Errorf("Ingress missing NamespaceIndex indexer")
+	}
+	if _, ok := ingressIndexers[negtypes.IngressServiceIndex]; !ok {
+		t.Errorf("Ingress missing IngressServiceIndex indexer")
 	}
 }
 
@@ -354,6 +366,11 @@ func TestFilterByProviderConfig_PreservesIndexers(t *testing.T) {
 
 	if len(filtered) != len(original) {
 		t.Errorf("filtered indexers count mismatch: got=%d want=%d", len(filtered), len(original))
+	}
+
+	filteredIngress := inf.FilterByProviderConfig("pc-1").Ingress.GetIndexer().GetIndexers()
+	if _, ok := filteredIngress[negtypes.IngressServiceIndex]; !ok {
+		t.Errorf("filtered Ingress missing IngressServiceIndex")
 	}
 }
 

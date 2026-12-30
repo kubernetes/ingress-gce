@@ -102,7 +102,7 @@ func NewTestContextWithKubeClient(kubeClient kubernetes.Interface) *TestContext 
 		Cloud:                      fakeGCE,
 		NegNamer:                   clusterNamer,
 		L4Namer:                    l4namer,
-		IngressInformer:            informernetworking.NewIngressInformer(kubeClient, namespace, resyncPeriod, utils.NewNamespaceIndexer()),
+		IngressInformer:            informernetworking.NewIngressInformer(kubeClient, namespace, resyncPeriod, IngressIndexers()),
 		PodInformer:                informerv1.NewPodInformer(kubeClient, namespace, resyncPeriod, utils.NewNamespaceIndexer()),
 		ServiceInformer:            informerv1.NewServiceInformer(kubeClient, namespace, resyncPeriod, utils.NewNamespaceIndexer()),
 		EndpointInformer:           informerv1.NewEndpointsInformer(kubeClient, namespace, resyncPeriod, utils.NewNamespaceIndexer()),

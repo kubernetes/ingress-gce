@@ -23,6 +23,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/k8s-cloud-provider/pkg/cloud/meta"
 	compute "google.golang.org/api/compute/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"k8s.io/ingress-gce/pkg/composite"
 	"k8s.io/ingress-gce/pkg/neg/types/shared"
@@ -76,6 +77,9 @@ type NegSyncer interface {
 
 // NegSyncerManager is an interface for controllers to manage syncer
 type NegSyncerManager interface {
+	// InitializeDesiredState pre-populates desired NEG ports from existing Services
+	// before service workers and garbage collection start.
+	InitializeDesiredState(svcPorts map[types.NamespacedName]PortInfoMap)
 	// EnsureSyncer ensures corresponding syncers are started and stops any unnecessary syncer
 	// portMap is a map of ServicePort Port to TargetPort. Returns counts of successful Neg syncers
 	// and failed Neg syncer creations

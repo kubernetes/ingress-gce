@@ -186,6 +186,8 @@ func NewControllerContext(
 		Indexers:     utils.NewNamespaceIndexer(),
 		InformerName: informerName,
 	}
+	ingressInformerOptions := informerOptions
+	ingressInformerOptions.Indexers = negtypes.IngressIndexers()
 
 	podInformer := informerv1.NewPodInformerWithOptions(kubeClient, config.Namespace, informerOptions)
 	nodeInformer := informerv1.NewNodeInformerWithOptions(kubeClient, informerOptions)
@@ -214,7 +216,7 @@ func NewControllerContext(
 		ControllerMetrics:       metrics.NewControllerMetrics(flags.F.MetricsExportInterval, logger),
 		ControllerContextConfig: config,
 		L4Metrics:               l4metrics.NewCollector(flags.F.MetricsExportInterval, flags.F.L4NetLBProvisionDeadline, flags.F.EnableL4NetLBDualStack, flags.F.EnableL4ILBDualStack, logger),
-		IngressInformer:         informernetworking.NewIngressInformerWithOptions(kubeClient, config.Namespace, informerOptions),
+		IngressInformer:         informernetworking.NewIngressInformerWithOptions(kubeClient, config.Namespace, ingressInformerOptions),
 		ServiceInformer:         informerv1.NewServiceInformerWithOptions(kubeClient, config.Namespace, informerOptions),
 		PodInformer:             podInformer,
 		NodeInformer:            nodeInformer,
