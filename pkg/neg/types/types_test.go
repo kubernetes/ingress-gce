@@ -111,6 +111,29 @@ func TestPortInfoMapMerge(t *testing.T) {
 			false,
 		},
 		{
+			"union of a port used by ingress and the same port exposed as standalone NEG is used by ingress",
+			PortInfoMap{
+				PortInfoMapKey{80}: PortInfo{
+					PortTuple:     SvcPortTuple{Port: 80, TargetPort: "3000"},
+					NegName:       namer.NEG(namespace, name, 80),
+					ReadinessGate: true,
+					UsedByIngress: true,
+					NetworkInfo:   *defaultNetwork,
+				},
+			},
+			NewPortInfoMap(namespace, name, NewSvcPortTupleSet(SvcPortTuple{Port: 80, TargetPort: "3000"}), namer, true, nil, defaultNetwork),
+			PortInfoMap{
+				PortInfoMapKey{80}: PortInfo{
+					PortTuple:     SvcPortTuple{Port: 80, TargetPort: "3000"},
+					NegName:       namer.NEG(namespace, name, 80),
+					ReadinessGate: true,
+					UsedByIngress: true,
+					NetworkInfo:   *defaultNetwork,
+				},
+			},
+			false,
+		},
+		{
 			"union of two non-empty maps with overlapping service port and difference in readiness gate configurations ",
 			NewPortInfoMap(namespace, name, NewSvcPortTupleSet(SvcPortTuple{Port: 80, TargetPort: "3000"}, SvcPortTuple{Port: 5000, TargetPort: "6000"}), namer, true, nil, defaultNetwork),
 			NewPortInfoMap(namespace, name, NewSvcPortTupleSet(SvcPortTuple{Port: 80, TargetPort: "3000"}, SvcPortTuple{Port: 8080, TargetPort: "9000"}), namer, false, nil, defaultNetwork),

@@ -1061,3 +1061,8 @@ func (m *negBindingManager) ReadinessGateEnabled(syncerKey negtypes.NegSyncerKey
 	syncer, ok := m.syncerMap[bindingKey]
 	return ok && syncer != nil && !syncer.IsStopped()
 }
+
+// UsedByIngress returns false as NEGs of NEGBindings are not used by Ingress.
+func (m *negBindingManager) UsedByIngress(namespace string, podLabels map[string]string) bool {
+	return false
+}

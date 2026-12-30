@@ -56,3 +56,13 @@ func (h *CompositeNegLookup) ReadinessGateEnabled(syncerKey negtypes.NegSyncerKe
 	}
 	return false
 }
+
+// UsedByIngress returns true if any underlying lookup returns true.
+func (h *CompositeNegLookup) UsedByIngress(namespace string, labels map[string]string) bool {
+	for _, lookup := range h.lookups {
+		if lookup.UsedByIngress(namespace, labels) {
+			return true
+		}
+	}
+	return false
+}

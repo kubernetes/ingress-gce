@@ -899,6 +899,10 @@ func (c *Controller) mergeIngressPortInfo(service *apiv1.Service, name types.Nam
 		ings := getIngressServicesFromStore(c.ingressLister, service)
 		ingressSvcPortTuples := gatherPortMappingUsedByIngress(ings, service, c.logger)
 		ingressPortInfoMap := negtypes.NewPortInfoMap(name.Namespace, name.Name, ingressSvcPortTuples, c.namer, true, nil, networkInfo)
+		for key, portInfo := range ingressPortInfoMap {
+			portInfo.UsedByIngress = true
+			ingressPortInfoMap[key] = portInfo
+		}
 		if err := portInfoMap.Merge(ingressPortInfoMap); err != nil {
 			return fmt.Errorf("failed to merge service ports referenced by ingress (%v): %w", ingressPortInfoMap, err)
 		}

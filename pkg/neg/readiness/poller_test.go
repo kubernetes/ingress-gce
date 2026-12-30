@@ -586,6 +586,91 @@ func TestProcessHealthStatus_shouldNotCrashWhenMissingKeyFromPollMap(t *testing.
 	}
 }
 
+func TestProcessHealthStatus_usedByIngress(t *testing.T) {
+	t.Parallel()
+	bsName := "bsName1"
+	podName := "pod1"
+	neg := negMeta{SyncerKey: negtypes.NegSyncerKey{}, Name: "negName", Zone: "zone1"}
+	endpoint := negtypes.NetworkEndpoint{IP: "10.1.2.3", Port: "80", Node: "instance1"}
+	healthStatus := func(healthState string) []*composite.NetworkEndpointWithHealthStatus {
+		ret := &composite.NetworkEndpointWithHealthStatus{
+			NetworkEndpoint: &composite.NetworkEndpoint{IpAddress: endpoint.IP, Port: 80, Instance: endpoint.Node},
+		}
+		if healthState != "" {
+			ret.Healths = []*composite.HealthStatusForNetworkEndpoint{{
+				BackendService: &composite.BackendServiceReference{
+					BackendService: fmt.Sprintf("https://www.googleapis.com/compute/v1/projects/foo/global/backendServices/%v", bsName),
+				},
+				HealthState: healthState,
+			}}
+		}
+		return []*composite.NetworkEndpointWithHealthStatus{ret}
+	}
+
+	for _, tc := range []struct {
+		desc string
+		// usedByIngress is true if the pod belongs to a NEG used by an Ingress,
+		// which can be the polled NEG or another NEG of the pod.
+		usedByIngress bool
+		// healthState of the only endpoint of the polled NEG. No health status is reported if empty.
+		healthState      string
+		expectRetry      bool
+		expectPatchCount int
+		expectBsKey      *meta.Key
+	}{
+		{
+			desc:             "pod not in a NEG used by Ingress, no health status, pod should be marked ready",
+			expectPatchCount: 1,
+		},
+		{
+			desc:          "pod in a NEG used by Ingress, no health status yet, pod should not be marked ready and poll should be retried",
+			usedByIngress: true,
+			expectRetry:   true,
+		},
+		{
+			desc:          "pod in a NEG used by Ingress, not healthy, pod should not be marked ready and poll should be retried",
+			usedByIngress: true,
+			healthState:   "UNHEALTHY",
+			expectRetry:   true,
+		},
+		{
+			desc:             "pod in a NEG used by Ingress, healthy, pod should be marked ready",
+			usedByIngress:    true,
+			healthState:      healthyState,
+			expectPatchCount: 1,
+			expectBsKey:      meta.GlobalKey(bsName),
+		},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			poller, err := newFakePoller()
+			if err != nil {
+				t.Fatalf("failed to create fake poller")
+			}
+			poller.lookup.(*fakeLookUp).usedByIngress = tc.usedByIngress
+			poller.podLister.Add(generatePod(testNamespace, podName, true, false, false))
+			poller.pollMap[neg] = &pollTarget{
+				endpointMap: negtypes.EndpointPodMap{endpoint: types.NamespacedName{Namespace: testNamespace, Name: podName}},
+				polling:     true,
+			}
+
+			retry, err := poller.processHealthStatus(neg, healthStatus(tc.healthState))
+			if err != nil {
+				t.Errorf("expect err == nil, but got %v", err)
+			}
+			if retry != tc.expectRetry {
+				t.Errorf("expect retry = %v, but got %v", tc.expectRetry, retry)
+			}
+			patcher := poller.patcher.(*testPatcher)
+			if patcher.count != tc.expectPatchCount {
+				t.Errorf("expect patcher.count = %v, but got %v", tc.expectPatchCount, patcher.count)
+			}
+			if tc.expectPatchCount > 0 {
+				patcher.Eval(t, keyFunc(testNamespace, podName), meta.ZonalKey(neg.Name, neg.Zone), tc.expectBsKey)
+			}
+		})
+	}
+}
+
 func TestProcessHealthStatus_dualStackNEGs(t *testing.T) {
 	bsName := "bsName1"
 	backendServiceURL := fmt.Sprintf("https://www.googleapis.com/compute/v1/projects/foo/global/backendServices/%v", bsName)

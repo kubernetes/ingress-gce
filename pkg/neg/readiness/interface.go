@@ -42,6 +42,9 @@ type NegLookup interface {
 	ReadinessGateEnabledNegs(namespace string, labels map[string]string) []string
 	// ReadinessGateEnabled returns true if the NEG requires readiness feedback
 	ReadinessGateEnabled(syncerKey negtypes.NegSyncerKey) bool
+	// UsedByIngress returns true if a pod with the input namespace and labels belongs to at least one NEG used by an Ingress.
+	// Such a NEG is a backend of a Backend Service with health check, even if no health status is reported yet.
+	UsedByIngress(namespace string, labels map[string]string) bool
 }
 
 type NoopReflector struct{}

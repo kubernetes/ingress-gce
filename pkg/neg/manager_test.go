@@ -585,6 +585,67 @@ func TestReadinessGateEnabledNegs(t *testing.T) {
 	}
 }
 
+func TestUsedByIngress(t *testing.T) {
+	t.Parallel()
+
+	kubeClient := fake.NewSimpleClientset()
+	manager, _, _, err := NewTestSyncerManager(kubeClient)
+	if err != nil {
+		t.Fatalf("failed to create test syncer manager: %v", err)
+	}
+	populateSyncerManager(manager, kubeClient)
+	// ns2/svc2 has a port referenced by an Ingress
+	portInfoMap := manager.svcPortMap[getServiceKey(namespace2, name2)]
+	key := negtypes.PortInfoMapKey{ServicePort: port1}
+	portInfo := portInfoMap[key]
+	portInfo.UsedByIngress = true
+	portInfoMap[key] = portInfo
+
+	testCases := []struct {
+		desc      string
+		namespace string
+		labels    map[string]string
+		expect    bool
+	}{
+		{
+			desc: "empty input",
+		},
+		{
+			desc:      "does not match any service",
+			namespace: namespace2,
+			labels:    map[string]string{labelKey1: "not-matching"},
+		},
+		{
+			desc:      "match service ns2/svc3 not used by Ingress",
+			namespace: namespace2,
+			labels:    map[string]string{labelKey1: labelValue2},
+		},
+		{
+			desc:      "match service ns2/svc2 used by Ingress",
+			namespace: namespace2,
+			labels:    map[string]string{labelKey2: labelValue2},
+			expect:    true,
+		},
+		{
+			desc:      "match 2 services ns2/svc2 used by Ingress and ns2/svc3 not used by Ingress",
+			namespace: namespace2,
+			labels:    map[string]string{labelKey1: labelValue2, labelKey2: labelValue2},
+			expect:    true,
+		},
+		{
+			desc:      "match labels of ns2/svc2 in another namespace",
+			namespace: namespace1,
+			labels:    map[string]string{labelKey2: labelValue2},
+		},
+	}
+
+	for _, tc := range testCases {
+		if got := manager.UsedByIngress(tc.namespace, tc.labels); got != tc.expect {
+			t.Errorf("For case %q, expect %v, but got %v", tc.desc, tc.expect, got)
+		}
+	}
+}
+
 func TestReadinessGateEnabled(t *testing.T) {
 	t.Parallel()
 
