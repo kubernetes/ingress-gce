@@ -49,6 +49,7 @@ const (
 type fakeLookUp struct {
 	readinessGateEnabled     bool
 	readinessGateEnabledNegs []string
+	usedByIngress            bool
 }
 
 func (f *fakeLookUp) ReadinessGateEnabledNegs(namespace string, labels map[string]string) []string {
@@ -58,6 +59,10 @@ func (f *fakeLookUp) ReadinessGateEnabledNegs(namespace string, labels map[strin
 // ReadinessGateEnabled returns true if the NEG requires readiness feedback
 func (f *fakeLookUp) ReadinessGateEnabled(syncerKey negtypes.NegSyncerKey) bool {
 	return f.readinessGateEnabled
+}
+
+func (f *fakeLookUp) UsedByIngress(namespace string, labels map[string]string) bool {
+	return f.usedByIngress
 }
 
 func newTestReadinessReflector(testContext *negtypes.TestContext, markNonDefaultSubnetPodsReady bool) (*readinessReflector, error) {
@@ -763,5 +768,13 @@ func TestCompositeNegLookup(t *testing.T) {
 	holderNone := NewCompositeNegLookup(&fakeLookUp{readinessGateEnabled: false})
 	if holderNone.ReadinessGateEnabled(negtypes.NegSyncerKey{}) {
 		t.Errorf("Expected ReadinessGateEnabled=false when all lookups return false")
+	}
+
+	if holder.UsedByIngress("ns", nil) {
+		t.Errorf("Expected UsedByIngress=false when all lookups return false")
+	}
+	lookup2.usedByIngress = true
+	if !holder.UsedByIngress("ns", nil) {
+		t.Errorf("Expected UsedByIngress=true when any lookup returns true")
 	}
 }

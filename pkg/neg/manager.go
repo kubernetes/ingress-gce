@@ -539,6 +539,30 @@ func (manager *syncerManager) ReadinessGateEnabledNegs(namespace string, podLabe
 	manager.mu.Lock()
 	defer manager.mu.Unlock()
 	ret := sets.NewString()
+	for _, portMap := range manager.podPortInfoMaps(namespace, podLabels) {
+		ret = ret.Union(portMap.NegsWithReadinessGate())
+	}
+	return ret.List()
+}
+
+// UsedByIngress returns true if the input pod's namespace and labels match a service with a port referenced by an Ingress.
+func (manager *syncerManager) UsedByIngress(namespace string, podLabels map[string]string) bool {
+	manager.mu.Lock()
+	defer manager.mu.Unlock()
+	for _, portMap := range manager.podPortInfoMaps(namespace, podLabels) {
+		for _, info := range portMap {
+			if info.UsedByIngress {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// podPortInfoMaps returns the PortInfoMaps of the services selecting the input pod's namespace and labels.
+// Assumes manager.mu is held when calling this method.
+func (manager *syncerManager) podPortInfoMaps(namespace string, podLabels map[string]string) []negtypes.PortInfoMap {
+	var ret []negtypes.PortInfoMap
 	for svcKey, portMap := range manager.svcPortMap {
 		if svcKey.namespace != namespace {
 			continue
@@ -564,10 +588,10 @@ func (manager *syncerManager) ReadinessGateEnabledNegs(namespace string, podLabe
 
 		selector := labels.Set(service.Spec.Selector).AsSelectorPreValidated()
 		if selector.Matches(labels.Set(podLabels)) {
-			ret = ret.Union(portMap.NegsWithReadinessGate())
+			ret = append(ret, portMap)
 		}
 	}
-	return ret.List()
+	return ret
 }
 
 // ReadinessGateEnabled returns true if the NEG requires readiness feedback

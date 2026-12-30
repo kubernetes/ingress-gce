@@ -141,6 +141,9 @@ type PortInfo struct {
 	// This is enabled with service port is reference by ingress.
 	// If the service port is only exposed as stand alone NEG, it should not be enabled.
 	ReadinessGate bool
+	// UsedByIngress indicates if the service port is referenced by an Ingress. If so, the NEG associated
+	// with the port is a backend of the Backend Service of the Ingress, which always has a health check.
+	UsedByIngress bool
 	// EpCalculatorMode indicates if the endpoints for the NEG associated with this port need to
 	// be selected at random(L4ClusterMode), or by following service endpoints(L4LocalMode).
 	// This is applicable in GCE_VM_IP NEGs where the endpoints are the nodes instead of pods.
@@ -231,6 +234,7 @@ func (p1 PortInfoMap) Merge(p2 PortInfoMap) error {
 				return fmt.Errorf("For service port %v, Existing map has Calculator mode %v, but the merge map has %v", mapKey, existingPortInfo.EpCalculatorMode, portInfo.EpCalculatorMode)
 			}
 			mergedInfo.ReadinessGate = existingPortInfo.ReadinessGate
+			mergedInfo.UsedByIngress = existingPortInfo.UsedByIngress
 			mergedInfo.CustomName = existingPortInfo.CustomName
 		}
 		mergedInfo.PortTuple = portInfo.PortTuple
@@ -239,6 +243,7 @@ func (p1 PortInfoMap) Merge(p2 PortInfoMap) error {
 		mergedInfo.CustomName = mergedInfo.CustomName || portInfo.CustomName
 		// Turn on the readiness gate if one of them is on
 		mergedInfo.ReadinessGate = mergedInfo.ReadinessGate || portInfo.ReadinessGate
+		mergedInfo.UsedByIngress = mergedInfo.UsedByIngress || portInfo.UsedByIngress
 		mergedInfo.EpCalculatorMode = portInfo.EpCalculatorMode
 		mergedInfo.NetworkInfo = portInfo.NetworkInfo
 		mergedInfo.L4LBType = portInfo.L4LBType

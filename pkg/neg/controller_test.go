@@ -460,6 +460,33 @@ func TestEnableNEGServiceWithIngress(t *testing.T) {
 	validateServiceStateAnnotation(t, svc, svcPorts, controller.namer)
 }
 
+// TestUsedByIngressPortInfo verifies that only the service ports referenced by an Ingress are marked
+// as used by Ingress, including the ones that are also exposed as standalone NEGs.
+func TestUsedByIngressPortInfo(t *testing.T) {
+	t.Parallel()
+
+	controller, err := newTestController(fake.NewSimpleClientset())
+	if err != nil {
+		t.Fatalf("failed to create test controller %s", err)
+	}
+	defer controller.stop()
+	// port 80 is referenced by the Ingress and exposed, port 9000 is only exposed.
+	controller.serviceLister.Add(newTestService(controller, true, []int32{80, 9000}))
+	controller.ingressLister.Add(newTestIngress(testServiceName))
+	if err := controller.processService(utils.ServiceKeyFunc(testServiceNamespace, testServiceName)); err != nil {
+		t.Fatalf("Failed to process service: %v", err)
+	}
+
+	got := map[int32]bool{}
+	for key, portInfo := range controller.manager.(*syncerManager).svcPortMap[serviceKey{namespace: testServiceNamespace, name: testServiceName}] {
+		got[key.ServicePort] = portInfo.UsedByIngress
+	}
+	want := map[int32]bool{80: true, 443: true, 8081: true, 9000: false}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("unexpected ports used by Ingress (-want +got):\n%s", diff)
+	}
+}
+
 // TestEnableNEGSeviceWithL4ILB tests L4 ILB service with NEGs enabled.
 // Also verifies that modifying the TrafficPolicy on the service will
 // take effect.

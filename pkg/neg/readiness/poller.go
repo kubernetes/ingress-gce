@@ -194,7 +194,7 @@ func (p *poller) Poll(key negMeta) (retry bool, err error) {
 // We update the pod (using the patcher) in ANY of the following cases:
 //  1. If the endpoint is considered healthy by ANY GCE Backend Service.
 //  2. If the endpoint belongs to a NEG which is not associated with any GCE
-//     Backend Service.
+//     Backend Service, unless its pod belongs to a NEG used by an Ingress.
 //
 // True is returned if retry is needed.
 //
@@ -264,6 +264,12 @@ func (p *poller) processHealthStatus(key negMeta, healthStatuses []*composite.Ne
 	// in the NEG has health status.
 	if !healthChecked {
 		for _, podName := range unhealthyPods {
+			// Health status is also missing when the endpoints are the first ones of the NEG or when the NEG
+			// is not attached to its Backend Service yet. A pod in a NEG used by an Ingress, which always has
+			// health check, has to become healthy in that NEG. Keep polling.
+			if p.usedByIngress(podName) {
+				continue
+			}
 			err := p.patcher.syncPod(keyFunc(podName.Namespace, podName.Name), meta.ZonalKey(key.Name, key.Zone), nil)
 			if err != nil {
 				errList = append(errList, err)
@@ -326,6 +332,12 @@ func hasSupportedHealthStatus(healthStatus *composite.NetworkEndpointWithHealthS
 		}
 	}
 	return false
+}
+
+// usedByIngress returns true if the pod belongs to at least one NEG used by an Ingress.
+func (p *poller) usedByIngress(podName types.NamespacedName) bool {
+	pod, exists, err := getPodFromStore(p.podLister, podName.Namespace, podName.Name)
+	return err == nil && exists && p.lookup.UsedByIngress(pod.Namespace, pod.Labels)
 }
 
 // getPod returns the namespaced name of a pod corresponds to an endpoint and whether the pod is registered
