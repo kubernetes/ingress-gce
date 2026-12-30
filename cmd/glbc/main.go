@@ -33,6 +33,7 @@ import (
 	k8scp "github.com/GoogleCloudPlatform/k8s-cloud-provider/pkg/cloud"
 	crdclient "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	restclient "k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/leaderelection"
@@ -51,7 +52,6 @@ import (
 	"k8s.io/ingress-gce/pkg/negbinding"
 	negbindingclient "k8s.io/ingress-gce/pkg/negbinding/client/clientset/versioned"
 	"k8s.io/ingress-gce/pkg/network"
-	providerconfigclient "k8s.io/ingress-gce/pkg/providerconfig/client/clientset/versioned"
 	"k8s.io/ingress-gce/pkg/psc"
 	"k8s.io/ingress-gce/pkg/serviceattachment"
 	serviceattachmentclient "k8s.io/ingress-gce/pkg/serviceattachment/client/clientset/versioned"
@@ -278,9 +278,9 @@ func main() {
 			if err != nil {
 				klog.Fatalf("Failed to create GCE creator: %v", err)
 			}
-			providerConfigClient, err := providerconfigclient.NewForConfig(kubeConfig)
+			dynamicClient, err := dynamic.NewForConfig(kubeConfig)
 			if err != nil {
-				klog.Fatalf("Failed to create ProviderConfig client: %v", err)
+				klog.Fatalf("Failed to create dynamic client: %v", err)
 			}
 			ctx := context.Background()
 
@@ -297,7 +297,7 @@ func main() {
 					nodeTopologyClient,
 					kubeSystemUID,
 					eventRecorderKubeClient,
-					providerConfigClient,
+					dynamicClient,
 					gceCreator,
 					namer,
 					stopCh,
@@ -316,7 +316,7 @@ func main() {
 					nodeTopologyClient,
 					kubeSystemUID,
 					eventRecorderKubeClient,
-					providerConfigClient,
+					dynamicClient,
 					gceCreator,
 					namer,
 					stopCh,

@@ -8,19 +8,26 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/gke-enterprise-mt/pkg/mtmetrics"
 	networkv1 "github.com/GoogleCloudPlatform/gke-networking-api/apis/network/v1"
 	nodetopologyv1 "github.com/GoogleCloudPlatform/gke-networking-api/apis/nodetopology/v1"
 	networkfake "github.com/GoogleCloudPlatform/gke-networking-api/client/network/clientset/versioned/fake"
 	nodetopologyfake "github.com/GoogleCloudPlatform/gke-networking-api/client/nodetopology/clientset/versioned/fake"
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
 	corev1 "k8s.io/api/core/v1"
 	discovery "k8s.io/api/discovery/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/dynamic"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
@@ -30,13 +37,11 @@ import (
 	providerconfigv1 "k8s.io/ingress-gce/pkg/apis/providerconfig/v1"
 	svcnegv1 "k8s.io/ingress-gce/pkg/apis/svcneg/v1beta1"
 	"k8s.io/ingress-gce/pkg/flags"
-	"k8s.io/ingress-gce/pkg/multiproject/common/finalizer"
 	multiprojectgce "k8s.io/ingress-gce/pkg/multiproject/common/gce"
 	"k8s.io/ingress-gce/pkg/multiproject/common/testutil"
 	negtypes "k8s.io/ingress-gce/pkg/neg/types"
 	"k8s.io/ingress-gce/pkg/negannotation"
 	negbindingfake "k8s.io/ingress-gce/pkg/negbinding/client/clientset/versioned/fake"
-	pcclientfake "k8s.io/ingress-gce/pkg/providerconfig/client/clientset/versioned/fake"
 	svcnegfake "k8s.io/ingress-gce/pkg/svcneg/client/clientset/versioned/fake"
 	"k8s.io/ingress-gce/pkg/test"
 	"k8s.io/ingress-gce/pkg/utils/namer"
@@ -216,7 +221,7 @@ func TestStartProviderConfigIntegration(t *testing.T) {
 		t.Run(tc.desc, func(t *testing.T) {
 			// Build fake clients.
 			kubeClient := fake.NewSimpleClientset()
-			pcClient := pcclientfake.NewSimpleClientset()
+			pcClient := newFakeProviderConfigClient()
 			svcNegClient := svcnegfake.NewSimpleClientset()
 			negBindingClient := negbindingfake.NewSimpleClientset()
 			networkClient := networkfake.NewSimpleClientset()
@@ -236,9 +241,7 @@ func TestStartProviderConfigIntegration(t *testing.T) {
 				test.PrependBookmarkReactor(&kubeClient.Fake, kubeClient.Tracker(), r.res, r.obj)
 			}
 
-			test.PrependBookmarkReactor(&pcClient.Fake, pcClient.Tracker(), "providerconfigs", &providerconfigv1.ProviderConfig{
-				ObjectMeta: test.DefaultBookmarkObjectMeta,
-			})
+			test.PrependBookmarkReactor(&pcClient.Fake, pcClient.Tracker(), "providerconfigs", providerConfigBookmark())
 
 			test.PrependBookmarkReactor(&svcNegClient.Fake, svcNegClient.Tracker(), "servicenetworkendpointgroups", &svcnegv1.ServiceNetworkEndpointGroup{
 				ObjectMeta: test.DefaultBookmarkObjectMeta,
@@ -315,7 +318,7 @@ func TestStartProviderConfigIntegration(t *testing.T) {
 					addressPrefix,
 				)
 
-				if _, err := pcClient.CloudV1().ProviderConfigs().Create(ctx, pc, metav1.CreateOptions{}); err != nil {
+				if err := createProviderConfig(ctx, pcClient, pc); err != nil {
 					t.Fatalf("Failed to create ProviderConfig %q: %v", pc.Name, err)
 				}
 			}
@@ -373,7 +376,7 @@ func TestStartProviderConfigIntegration(t *testing.T) {
 func TestSharedInformers_PC1Stops_PC2AndPC3KeepWorking(t *testing.T) {
 	// Fake clients / factories
 	kubeClient := fake.NewSimpleClientset()
-	pcClient := pcclientfake.NewSimpleClientset()
+	pcClient := newFakeProviderConfigClient()
 	svcNegClient := svcnegfake.NewSimpleClientset()
 	negBindingClient := negbindingfake.NewSimpleClientset()
 	networkClient := networkfake.NewSimpleClientset()
@@ -393,9 +396,7 @@ func TestSharedInformers_PC1Stops_PC2AndPC3KeepWorking(t *testing.T) {
 		test.PrependBookmarkReactor(&kubeClient.Fake, kubeClient.Tracker(), r.res, r.obj)
 	}
 
-	test.PrependBookmarkReactor(&pcClient.Fake, pcClient.Tracker(), "*", &providerconfigv1.ProviderConfig{
-		ObjectMeta: test.DefaultBookmarkObjectMeta,
-	})
+	test.PrependBookmarkReactor(&pcClient.Fake, pcClient.Tracker(), "*", providerConfigBookmark())
 
 	test.PrependBookmarkReactor(&svcNegClient.Fake, svcNegClient.Tracker(), "servicenetworkendpointgroups", &svcnegv1.ServiceNetworkEndpointGroup{
 		ObjectMeta: test.DefaultBookmarkObjectMeta,
@@ -476,7 +477,7 @@ func TestSharedInformers_PC1Stops_PC2AndPC3KeepWorking(t *testing.T) {
 func createPC(
 	ctx context.Context,
 	t *testing.T,
-	pcClient *pcclientfake.Clientset,
+	pcClient dynamic.Interface,
 	name, owner, projectID string,
 	projectNumber int64,
 	network, subnet string,
@@ -503,7 +504,7 @@ func createPC(
 			},
 		},
 	}
-	if _, err := pcClient.CloudV1().ProviderConfigs().Create(ctx, pc, metav1.CreateOptions{}); err != nil {
+	if err := createProviderConfig(ctx, pcClient, pc); err != nil {
 		t.Fatalf("create ProviderConfig %q: %v", name, err)
 	}
 	if err := waitForProviderConfigFinalizer(ctx, t, pcClient, pc); err != nil {
@@ -515,7 +516,7 @@ func createPC(
 func markPCDeletingAndWait(
 	ctx context.Context,
 	t *testing.T,
-	pcClient *pcclientfake.Clientset,
+	pcClient dynamic.Interface,
 	pc *providerconfigv1.ProviderConfig,
 ) {
 	t.Helper()
@@ -529,7 +530,7 @@ func markPCDeletingAndWait(
 	cp := pc.DeepCopy()
 	now := metav1.NewTime(time.Now())
 	cp.DeletionTimestamp = &now
-	if _, err := pcClient.CloudV1().ProviderConfigs().Update(ctx, cp, metav1.UpdateOptions{}); err != nil {
+	if err := updateProviderConfig(ctx, pcClient, cp); err != nil {
 		t.Fatalf("mark %s deleting: %v", pc.Name, err)
 	}
 	if err := waitForProviderConfigFinalizerRemoved(ctx, t, pcClient, pc.Name); err != nil {
@@ -712,18 +713,18 @@ func checkSvcNEG(
 func waitForProviderConfigFinalizer(
 	ctx context.Context,
 	t *testing.T,
-	pcClient *pcclientfake.Clientset,
+	pcClient dynamic.Interface,
 	pc *providerconfigv1.ProviderConfig,
 ) error {
 	t.Helper()
 
 	return wait.PollImmediate(time.Second, defaultTimeout, func() (bool, error) {
-		pcCheck, err := pcClient.CloudV1().ProviderConfigs().Get(ctx, pc.Name, metav1.GetOptions{})
+		pcCheck, err := getProviderConfig(ctx, pcClient, pc.Name)
 		if err != nil {
 			return false, err
 		}
 		for _, f := range pcCheck.Finalizers {
-			if f == finalizer.ProviderConfigNEGCleanupFinalizer {
+			if f == ProviderConfigNEGCleanupFinalizer {
 				t.Logf("ProviderConfig %q has expected finalizer", pc.Name)
 				return true, nil
 			}
@@ -942,12 +943,12 @@ func getTestEndpointSlices(
 func waitForProviderConfigFinalizerRemoved(
 	ctx context.Context,
 	t *testing.T,
-	pcClient *pcclientfake.Clientset,
+	pcClient dynamic.Interface,
 	name string,
 ) error {
 	t.Helper()
 	return wait.PollImmediate(50*time.Millisecond, defaultTimeout, func() (bool, error) {
-		current, err := pcClient.CloudV1().ProviderConfigs().Get(ctx, name, metav1.GetOptions{})
+		current, err := getProviderConfig(ctx, pcClient, name)
 		if apierrors.IsNotFound(err) {
 			return true, nil
 		}
@@ -955,7 +956,7 @@ func waitForProviderConfigFinalizerRemoved(
 			return false, err
 		}
 		for _, f := range current.Finalizers {
-			if f == finalizer.ProviderConfigNEGCleanupFinalizer {
+			if f == ProviderConfigNEGCleanupFinalizer {
 				t.Logf("ProviderConfig %q still has finalizer, waiting for removal", name)
 				return false, nil
 			}
@@ -1045,7 +1046,7 @@ func TestProviderConfigErrorCases(t *testing.T) {
 		t.Run(tc.desc, func(t *testing.T) {
 			// Build fake clients.
 			kubeClient := fake.NewSimpleClientset()
-			pcClient := pcclientfake.NewSimpleClientset()
+			pcClient := newFakeProviderConfigClient()
 			svcNegClient := svcnegfake.NewSimpleClientset()
 			negBindingClient := negbindingfake.NewSimpleClientset()
 			networkClient := networkfake.NewSimpleClientset()
@@ -1065,9 +1066,7 @@ func TestProviderConfigErrorCases(t *testing.T) {
 				test.PrependBookmarkReactor(&kubeClient.Fake, kubeClient.Tracker(), r.res, r.obj)
 			}
 
-			test.PrependBookmarkReactor(&pcClient.Fake, pcClient.Tracker(), "providerconfigs", &providerconfigv1.ProviderConfig{
-				ObjectMeta: test.DefaultBookmarkObjectMeta,
-			})
+			test.PrependBookmarkReactor(&pcClient.Fake, pcClient.Tracker(), "providerconfigs", providerConfigBookmark())
 
 			test.PrependBookmarkReactor(&svcNegClient.Fake, svcNegClient.Tracker(), "servicenetworkendpointgroups", &svcnegv1.ServiceNetworkEndpointGroup{
 				ObjectMeta: test.DefaultBookmarkObjectMeta,
@@ -1124,7 +1123,7 @@ func TestProviderConfigErrorCases(t *testing.T) {
 
 			// Create the ProviderConfig if provided
 			if tc.providerConfig != nil {
-				if _, err := pcClient.CloudV1().ProviderConfigs().Create(ctx, tc.providerConfig, metav1.CreateOptions{}); err != nil {
+				if err := createProviderConfig(ctx, pcClient, tc.providerConfig); err != nil {
 					t.Fatalf("Failed to create ProviderConfig: %v", err)
 				}
 				t.Logf("Created ProviderConfig %q", tc.providerConfig.Name)
@@ -1187,4 +1186,247 @@ func TestProviderConfigErrorCases(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestStartProviderConfigControllerRunningMetric verifies that starting a NEG
+// controller through the gke-enterprise-mt framework exposes
+// providerconfig_controller_running{controller="neg",tenant_uid=...}=1 on
+// mtmetrics.DefaultMultiGatherer and cleans it up when the ProviderConfig is
+// stopped/deleted.
+func TestStartProviderConfigControllerRunningMetric(t *testing.T) {
+	kubeClient := fake.NewSimpleClientset()
+	pcClient := newFakeProviderConfigClient()
+	svcNegClient := svcnegfake.NewSimpleClientset()
+	negBindingClient := negbindingfake.NewSimpleClientset()
+	networkClient := networkfake.NewSimpleClientset()
+	nodeTopologyClient := nodetopologyfake.NewSimpleClientset()
+
+	resources := []struct {
+		res string
+		obj runtime.Object
+	}{
+		{"ingresses", &networkingv1.Ingress{ObjectMeta: test.DefaultBookmarkObjectMeta}},
+		{"services", &corev1.Service{ObjectMeta: test.DefaultBookmarkObjectMeta}},
+		{"pods", &corev1.Pod{ObjectMeta: test.DefaultBookmarkObjectMeta}},
+		{"nodes", &corev1.Node{ObjectMeta: test.DefaultBookmarkObjectMeta}},
+		{"endpointslices", &discovery.EndpointSlice{ObjectMeta: test.DefaultBookmarkObjectMeta}},
+	}
+	for _, r := range resources {
+		test.PrependBookmarkReactor(&kubeClient.Fake, kubeClient.Tracker(), r.res, r.obj)
+	}
+	test.PrependBookmarkReactor(&pcClient.Fake, pcClient.Tracker(), "providerconfigs", providerConfigBookmark())
+	test.PrependBookmarkReactor(&svcNegClient.Fake, svcNegClient.Tracker(), "servicenetworkendpointgroups", &svcnegv1.ServiceNetworkEndpointGroup{
+		ObjectMeta: test.DefaultBookmarkObjectMeta,
+	})
+	test.PrependBookmarkReactor(&negBindingClient.Fake, negBindingClient.Tracker(), "networkendpointgroupbindings", &negbindingv1beta1.NetworkEndpointGroupBinding{
+		ObjectMeta: test.DefaultBookmarkObjectMeta,
+	})
+	test.PrependBookmarkReactor(&networkClient.Fake, networkClient.Tracker(), "networks", &networkv1.Network{
+		ObjectMeta: test.DefaultBookmarkObjectMeta,
+	})
+	test.PrependBookmarkReactor(&nodeTopologyClient.Fake, nodeTopologyClient.Tracker(), "nodetopologies", &nodetopologyv1.NodeTopology{
+		ObjectMeta: test.DefaultBookmarkObjectMeta,
+	})
+	test.PrependBookmarkReactor(&networkClient.Fake, networkClient.Tracker(), "gkenetworkparamsets", &networkv1.GKENetworkParamSet{
+		ObjectMeta: test.DefaultBookmarkObjectMeta,
+	})
+
+	logger := klog.TODO()
+	gceCreator := multiprojectgce.NewGCEFake()
+	rootNamer := namer.NewNamer("test-clusteruid", "", logger)
+	kubeSystemUID := types.UID("test-kube-system-uid")
+
+	const (
+		pcName    = "test-pc-running-metric"
+		tenantUID = "tenant-uid-running-metric"
+	)
+	t.Cleanup(func() { mtmetrics.CleanupTenant(tenantUID) })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	stopCh := make(chan struct{})
+	defer func() {
+		cancel()
+		close(stopCh)
+	}()
+
+	go Start(
+		logger,
+		kubeClient,
+		svcNegClient,
+		negBindingClient,
+		networkClient,
+		nodeTopologyClient,
+		kubeSystemUID,
+		kubeClient,
+		pcClient,
+		gceCreator,
+		rootNamer,
+		stopCh,
+	)
+
+	pc := &providerconfigv1.ProviderConfig{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: pcName,
+			Labels: map[string]string{
+				flags.F.MultiProjectOwnerLabelKey: "example-owner",
+			},
+		},
+		Spec: providerconfigv1.ProviderConfigSpec{
+			ProjectID:     "my-project",
+			ProjectNumber: 12345,
+			NetworkConfig: providerconfigv1.ProviderNetworkConfig{
+				Network: "my-network",
+				SubnetInfo: providerconfigv1.ProviderConfigSubnetInfo{
+					Subnetwork: "my-subnetwork",
+				},
+			},
+			PrincipalInfo: &providerconfigv1.PrincipalInfo{
+				ID: tenantUID,
+			},
+		},
+	}
+	if err := createProviderConfig(ctx, pcClient, pc); err != nil {
+		t.Fatalf("createProviderConfig() failed: %v", err)
+	}
+
+	gatherer, ok := mtmetrics.DefaultMultiGatherer.(prometheus.Gatherer)
+	if !ok {
+		t.Fatalf("DefaultMultiGatherer does not implement prometheus.Gatherer")
+	}
+	findRunningMetric := func() (float64, bool, error) {
+		mfs, err := gatherer.Gather()
+		if err != nil {
+			return 0, false, err
+		}
+		for _, mf := range mfs {
+			if mf.GetName() != "providerconfig_controller_running" {
+				continue
+			}
+			for _, m := range mf.GetMetric() {
+				if hasLabel(m, "controller", "neg") && hasLabel(m, "tenant_uid", tenantUID) {
+					return m.GetGauge().GetValue(), true, nil
+				}
+			}
+		}
+		return 0, false, nil
+	}
+
+	if err := wait.PollImmediate(100*time.Millisecond, defaultTimeout, func() (bool, error) {
+		val, found, err := findRunningMetric()
+		if err != nil {
+			return false, err
+		}
+		return found && val == 1, nil
+	}); err != nil {
+		t.Fatalf("providerconfig_controller_running{controller=\"neg\",tenant_uid=%q}=1 not found in DefaultMultiGatherer: %v", tenantUID, err)
+	}
+
+	// Mark the ProviderConfig as terminating and verify the finalizer is removed
+	// while the metric remains scrapable during the termination grace window.
+	latestPC, err := getProviderConfig(ctx, pcClient, pcName)
+	if err != nil {
+		t.Fatalf("getProviderConfig() failed: %v", err)
+	}
+	now := metav1.Now()
+	latestPC.DeletionTimestamp = &now
+	if err := updateProviderConfig(ctx, pcClient, latestPC); err != nil {
+		t.Fatalf("updateProviderConfig() failed: %v", err)
+	}
+
+	if err := wait.PollImmediate(100*time.Millisecond, defaultTimeout, func() (bool, error) {
+		pcObj, err := getProviderConfig(ctx, pcClient, pcName)
+		if err != nil {
+			return false, err
+		}
+		return len(pcObj.Finalizers) == 0, nil
+	}); err != nil {
+		t.Fatalf("finalizer was not removed from terminating ProviderConfig %q: %v", pcName, err)
+	}
+	if val, found, err := findRunningMetric(); err != nil || !found || val != 1 {
+		t.Fatalf("expected providerconfig_controller_running=1 while ProviderConfig %q is terminating, got (val=%v, found=%v, err=%v)", pcName, val, found, err)
+	}
+
+	// Delete the ProviderConfig object (as the API server does once all finalizers
+	// clear) and verify framework's ForceCleanupTenant cleans up the metric.
+	if err := pcClient.Resource(providerConfigGVR).Delete(ctx, pcName, metav1.DeleteOptions{}); err != nil {
+		t.Fatalf("Delete(ProviderConfig %q) failed: %v", pcName, err)
+	}
+	if err := wait.PollImmediate(100*time.Millisecond, defaultTimeout, func() (bool, error) {
+		_, found, err := findRunningMetric()
+		if err != nil {
+			return false, err
+		}
+		return !found, nil
+	}); err != nil {
+		t.Fatalf("providerconfig_controller_running for tenant %q still present in DefaultMultiGatherer after ProviderConfig deletion: %v", tenantUID, err)
+	}
+}
+
+func hasLabel(m *dto.Metric, name, value string) bool {
+	for _, lp := range m.GetLabel() {
+		if lp.GetName() == name && lp.GetValue() == value {
+			return true
+		}
+	}
+	return false
+}
+
+// providerConfigGVR is the GroupVersionResource of the ProviderConfig CRD.
+var providerConfigGVR = schema.GroupVersionResource{Group: "cloud.gke.io", Version: "v1", Resource: "providerconfigs"}
+
+// newFakeProviderConfigClient returns a fake dynamic client that serves ProviderConfigs.
+func newFakeProviderConfigClient() *dynamicfake.FakeDynamicClient {
+	return dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
+		map[schema.GroupVersionResource]string{providerConfigGVR: "ProviderConfigList"})
+}
+
+// providerConfigBookmark returns the initial-events-end bookmark for ProviderConfig watches.
+func providerConfigBookmark() *unstructured.Unstructured {
+	u := &unstructured.Unstructured{}
+	u.SetAPIVersion("cloud.gke.io/v1")
+	u.SetKind("ProviderConfig")
+	u.SetResourceVersion(test.DefaultBookmarkObjectMeta.ResourceVersion)
+	u.SetAnnotations(test.DefaultBookmarkObjectMeta.Annotations)
+	return u
+}
+
+func toUnstructuredProviderConfig(pc *providerconfigv1.ProviderConfig) (*unstructured.Unstructured, error) {
+	obj, err := runtime.DefaultUnstructuredConverter.ToUnstructured(pc)
+	if err != nil {
+		return nil, err
+	}
+	u := &unstructured.Unstructured{Object: obj}
+	u.SetAPIVersion("cloud.gke.io/v1")
+	u.SetKind("ProviderConfig")
+	return u, nil
+}
+
+func createProviderConfig(ctx context.Context, client dynamic.Interface, pc *providerconfigv1.ProviderConfig) error {
+	u, err := toUnstructuredProviderConfig(pc)
+	if err != nil {
+		return err
+	}
+	_, err = client.Resource(providerConfigGVR).Create(ctx, u, metav1.CreateOptions{})
+	return err
+}
+
+func updateProviderConfig(ctx context.Context, client dynamic.Interface, pc *providerconfigv1.ProviderConfig) error {
+	u, err := toUnstructuredProviderConfig(pc)
+	if err != nil {
+		return err
+	}
+	_, err = client.Resource(providerConfigGVR).Update(ctx, u, metav1.UpdateOptions{})
+	return err
+}
+
+func getProviderConfig(ctx context.Context, client dynamic.Interface, name string) (*providerconfigv1.ProviderConfig, error) {
+	u, err := client.Resource(providerConfigGVR).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return nil, err
+	}
+	pc := &providerconfigv1.ProviderConfig{}
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, pc); err != nil {
+		return nil, err
+	}
+	return pc, nil
 }
