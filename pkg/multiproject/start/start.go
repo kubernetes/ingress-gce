@@ -7,10 +7,13 @@ import (
 	"math/rand"
 	"os"
 
+	framework "github.com/GoogleCloudPlatform/gke-enterprise-mt/pkg/framework"
+	providerconfigcr "github.com/GoogleCloudPlatform/gke-enterprise-mt/pkg/providerconfigcr"
 	networkclient "github.com/GoogleCloudPlatform/gke-networking-api/client/network/clientset/versioned"
 	nodetopologyclient "github.com/GoogleCloudPlatform/gke-networking-api/client/nodetopology/clientset/versioned"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/leaderelection"
@@ -19,12 +22,9 @@ import (
 	_ "k8s.io/ingress-gce/pkg/klog"
 	"k8s.io/ingress-gce/pkg/multiproject/common/finalizer"
 	"k8s.io/ingress-gce/pkg/multiproject/common/gce"
-	"k8s.io/ingress-gce/pkg/multiproject/framework"
 	"k8s.io/ingress-gce/pkg/multiproject/neg"
 	multiprojectinformers "k8s.io/ingress-gce/pkg/multiproject/neg/informerset"
 	"k8s.io/ingress-gce/pkg/neg/syncers/labels"
-	providerconfigclient "k8s.io/ingress-gce/pkg/providerconfig/client/clientset/versioned"
-	providerconfiginformers "k8s.io/ingress-gce/pkg/providerconfig/client/informers/externalversions"
 	"k8s.io/ingress-gce/pkg/recorders"
 
 	negbindingclient "k8s.io/ingress-gce/pkg/negbinding/client/clientset/versioned"
@@ -48,7 +48,7 @@ func StartWithLeaderElection(
 	nodeTopologyClient nodetopologyclient.Interface,
 	kubeSystemUID types.UID,
 	eventRecorderKubeClient kubernetes.Interface,
-	providerConfigClient providerconfigclient.Interface,
+	dynamicClient dynamic.Interface,
 	gceCreator gce.GCECreator,
 	rootNamer *namer.Namer,
 	stopCh <-chan struct{},
@@ -57,7 +57,7 @@ func StartWithLeaderElection(
 
 	recordersManager := recorders.NewManager(eventRecorderKubeClient, logger)
 
-	leConfig, err := makeLeaderElectionConfig(leaderElectKubeClient, hostname, recordersManager, logger, kubeClient, svcNegClient, negBindingClient, networkClient, nodeTopologyClient, kubeSystemUID, eventRecorderKubeClient, providerConfigClient, gceCreator, rootNamer)
+	leConfig, err := makeLeaderElectionConfig(leaderElectKubeClient, hostname, recordersManager, logger, kubeClient, svcNegClient, negBindingClient, networkClient, nodeTopologyClient, kubeSystemUID, eventRecorderKubeClient, dynamicClient, gceCreator, rootNamer)
 	if err != nil {
 		return err
 	}
@@ -87,7 +87,7 @@ func makeLeaderElectionConfig(
 	nodeTopologyClient nodetopologyclient.Interface,
 	kubeSystemUID types.UID,
 	eventRecorderKubeClient kubernetes.Interface,
-	providerConfigClient providerconfigclient.Interface,
+	dynamicClient dynamic.Interface,
 	gceCreator gce.GCECreator,
 	rootNamer *namer.Namer,
 ) (*leaderelection.LeaderElectionConfig, error) {
@@ -118,7 +118,7 @@ func makeLeaderElectionConfig(
 		Callbacks: leaderelection.LeaderCallbacks{
 			OnStartedLeading: func(ctx context.Context) {
 				logger.Info("Became leader, starting multi-project controller")
-				Start(logger, kubeClient, svcNegClient, negBindingClient, networkClient, nodeTopologyClient, kubeSystemUID, eventRecorderKubeClient, providerConfigClient, gceCreator, rootNamer, ctx.Done())
+				Start(logger, kubeClient, svcNegClient, negBindingClient, networkClient, nodeTopologyClient, kubeSystemUID, eventRecorderKubeClient, dynamicClient, gceCreator, rootNamer, ctx.Done())
 			},
 			OnStoppedLeading: func() {
 				logger.Info("Stop running multi-project leader election")
@@ -140,7 +140,7 @@ func Start(
 	nodeTopologyClient nodetopologyclient.Interface,
 	kubeSystemUID types.UID,
 	eventRecorderKubeClient kubernetes.Interface,
-	providerConfigClient providerconfigclient.Interface,
+	dynamicClient dynamic.Interface,
 	gceCreator gce.GCECreator,
 	rootNamer *namer.Namer,
 	stopCh <-chan struct{},
@@ -189,7 +189,7 @@ func Start(
 	)
 
 	// Create ProviderConfig informer
-	providerConfigInformer := providerconfiginformers.NewSharedInformerFactory(providerConfigClient, flags.F.ResyncPeriod).Cloud().V1().ProviderConfigs().Informer()
+	providerConfigInformer := providerconfigcr.NewInformer(dynamicClient, flags.F.ResyncPeriod)
 	logger.V(2).Info("Starting ProviderConfig informer")
 	go providerConfigInformer.Run(stopCh)
 
@@ -203,12 +203,11 @@ func Start(
 	logger.Info("Provider config informer synced successfully")
 
 	ctrl := framework.New(
-		providerConfigClient,
+		dynamicClient,
 		providerConfigInformer,
 		finalizer.ProviderConfigNEGCleanupFinalizer,
-		negStarter,
+		neg.NewFrameworkStarter(negStarter),
 		stopCh,
-		logger,
 	)
 
 	logger.V(1).Info("Running ProviderConfig controller")
