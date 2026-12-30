@@ -951,11 +951,14 @@ func (l4netlb *L4NetLB) hasAnnotation(annotationKey string) bool {
 	return false
 }
 
-// frName returns the name of the forwarding rule for the given L4 External LoadBalancer service.
-// This name should align with legacy forwarding rule name because we use forwarding rule to determine
-// which controller should process the service Ingress-GCE or k/k service controller.
+// frName returns the name of the primary forwarding rule for the given L4 External LoadBalancer service.
+// In single-tenant mode L4Namer returns the legacy a{serviceUID} name to match k/k service controller
+// ownership checks; in multi-tenant mode L4MTNamer returns gk3-mt1-{tenantUID}-{svcUID}.
 func (l4netlb *L4NetLB) frName() string {
-	return utils.LegacyForwardingRuleName(l4netlb.Service)
+	if l4netlb.namer == nil {
+		return utils.LegacyForwardingRuleName(l4netlb.Service)
+	}
+	return l4netlb.namer.L4NetLBPrimaryForwardingRule(string(l4netlb.Service.UID))
 }
 
 // determineBackendServiceLocalityPolicy returns the locality policy to be used for the backend service of the external load balancer.
