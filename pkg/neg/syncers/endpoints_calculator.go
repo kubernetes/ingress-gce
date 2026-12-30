@@ -388,7 +388,7 @@ func (l *L7EndpointsCalculator) CalculateEndpoints(eds []types.EndpointsData, _ 
 	if err == nil { // If current calculation ends up in error, we trigger and emit metrics in degraded mode.
 		l.syncMetricsCollector.UpdateSyncerEPMetrics(l.syncerKey, result.EPCount, result.EPSCount)
 	}
-	return result.NetworkEndpointSet, result.EndpointPodMap, result.EPCount[types.Duplicate] + result.EPCount[types.NodeInNonDefaultSubnet], err
+	return result.NetworkEndpointSet, result.EndpointPodMap, result.EPCount[types.Duplicate] + result.EPCount[types.NodeInNonDefaultSubnet] + result.MergedDualStackCount, err
 }
 
 // CalculateEndpoints determines the endpoints in the NEGs based on the current service endpoints and the current NEGs.
@@ -410,8 +410,9 @@ func nodeMapToString(nodeMap map[string][]*nodeWithSubnet) string {
 //
 //	For L7 Endpoint Calculator, it returns error if one of the two checks fails:
 //	1. The endpoint count from endpointData doesn't equal to the one from endpointPodMap:
-//	   endpiontPodMap removes the duplicated endpoints, and endpointsExcludedInCalculation stores the number of duplicated it removed
-//	   and we compare the endpoint counts with duplicates
+//	   endpointPodMap removes duplicated endpoints, non-default subnet endpoints, and
+//	   merged dual-stack endpoints; endpointsExcludedInCalculation stores the number of
+//	   such endpoints excluded during calculation so the counts match.
 //	2. The endpoint count from endpointData or the one from endpointPodMap is 0
 func (l *L7EndpointsCalculator) ValidateEndpoints(endpointData []types.EndpointsData, endpointPodMap types.EndpointPodMap, endpointsExcludedInCalculation int) error {
 	// Endpoint count from EndpointPodMap
