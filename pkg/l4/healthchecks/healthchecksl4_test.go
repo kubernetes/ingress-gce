@@ -33,6 +33,7 @@ import (
 	"k8s.io/klog/v2"
 
 	"github.com/GoogleCloudPlatform/k8s-cloud-provider/pkg/cloud"
+	"github.com/GoogleCloudPlatform/k8s-cloud-provider/pkg/cloud/filter"
 	"github.com/GoogleCloudPlatform/k8s-cloud-provider/pkg/cloud/meta"
 	"github.com/GoogleCloudPlatform/k8s-cloud-provider/pkg/cloud/mock"
 	"github.com/google/go-cmp/cmp"
@@ -513,7 +514,7 @@ func TestEnsureHealthCheck(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.desc, func(t *testing.T) {
 			fakeGCE := gce.NewFakeGCECloud(gce.DefaultTestClusterValues())
-			hcs := NewL4HealthChecks(fakeGCE, &record.FakeRecorder{}, klog.TODO(), true)
+			hcs := NewL4HealthChecks(fakeGCE, &record.FakeRecorder{}, klog.TODO(), true, true)
 
 			if tc.existingHC != nil {
 				err := hcs.hcProvider.Create(tc.existingHC)
@@ -731,7 +732,7 @@ func TestEnsureHealthCheckWithDualStackFirewalls(t *testing.T) {
 			if svcNetwork == nil {
 				svcNetwork = network.DefaultNetwork(fakeGCE)
 			}
-			hcs := NewL4HealthChecks(fakeGCE, &record.FakeRecorder{}, klog.TODO(), true)
+			hcs := NewL4HealthChecks(fakeGCE, &record.FakeRecorder{}, klog.TODO(), true, true)
 			if tc.existingHC != nil {
 				err := hcs.hcProvider.Create(tc.existingHC)
 				if err != nil {
@@ -896,7 +897,7 @@ func TestEnsureHealthCheckWithIPv6OnlyFirewalls(t *testing.T) {
 			createVMInstanceWithTag(t, fakeGCE, "k8s-test")
 			svcNetwork := network.DefaultNetwork(fakeGCE)
 
-			hcs := NewL4HealthChecks(fakeGCE, &record.FakeRecorder{}, klog.TODO(), true)
+			hcs := NewL4HealthChecks(fakeGCE, &record.FakeRecorder{}, klog.TODO(), true, true)
 			if tc.existingHC != nil {
 				err := hcs.hcProvider.Create(tc.existingHC)
 				if err != nil {
@@ -949,7 +950,7 @@ func TestEnsureHealthCheckWithIPv6OnlyFirewalls(t *testing.T) {
 				t.Fatalf("fakeGCE.GetFirewall(%s) err=%v", result.HCFirewallRuleIPv6Name, err)
 			}
 
-			expectedIPv6FwName := l4Namer.L4IPv6HealthCheckFirewall(tc.svc.Namespace, tc.svc.Name, sharedHC)
+			expectedIPv6FwName := l4Namer.L4IPv6HealthCheckFirewallLong(tc.svc.Namespace, tc.svc.Name, sharedHC)
 			if ipv6Fw.Name != expectedIPv6FwName {
 				t.Errorf("Expected IPv6 firewall name %s, got %s", expectedIPv6FwName, ipv6Fw.Name)
 			}
@@ -1179,4 +1180,192 @@ func TestGetHCFirewallSourceRangesWithFlags(t *testing.T) {
 	// Reset flags
 	flags.F.OverrideL4ILBHealthCheckSourceCIDRs = ""
 	flags.F.OverrideL4NetLBHealthCheckSourceCIDRs = ""
+}
+
+// newLongNamedIPv6HCService returns a Service with ETP=Local whose name is long enough for
+// the truncated IPv6 health check firewall name to lose the namespace/name hash, so that
+// it differs from the long name.
+func newLongNamedIPv6HCService() *corev1.Service {
+	return &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: "service-with-a-long-name-that-ends-differently-a", Namespace: "default"},
+		Spec: corev1.ServiceSpec{
+			Type:                  corev1.ServiceTypeLoadBalancer,
+			ExternalTrafficPolicy: corev1.ServiceExternalTrafficPolicyLocal,
+			HealthCheckNodePort:   1234,
+		},
+	}
+}
+
+// newIPv6HCFirewallTestCloud returns a fake GCE cloud with the node that ensureIPv6OnlyHC
+// targets.
+func newIPv6HCFirewallTestCloud(t *testing.T) *gce.Cloud {
+	t.Helper()
+	fakeGCE := gce.NewFakeGCECloud(gce.DefaultTestClusterValues())
+	createVMInstanceWithTag(t, fakeGCE, "k8s-test")
+	fakeGCE.Compute().(*cloud.MockGCE).MockFirewalls.PatchHook = mock.UpdateFirewallHook
+	return fakeGCE
+}
+
+// ipv6HCFirewallNames returns the truncated and long IPv6 health check firewall names of
+// svc, failing the test if they are equal.
+func ipv6HCFirewallNames(t *testing.T, l4Namer namer.L4ResourcesNamer, svc *corev1.Service) (truncated, long string) {
+	t.Helper()
+	truncated = l4Namer.L4IPv6HealthCheckFirewall(svc.Namespace, svc.Name, false)
+	long = l4Namer.L4IPv6HealthCheckFirewallLong(svc.Namespace, svc.Name, false)
+	if truncated == long {
+		t.Fatalf("test requires different truncated and long names, got %q for both", truncated)
+	}
+	return truncated, long
+}
+
+func ensureIPv6OnlyHC(hcs *l4HealthChecks, l4Namer namer.L4ResourcesNamer, svc *corev1.Service, fakeGCE *gce.Cloud) *EnsureHealthCheckResult {
+	svcNetwork := network.DefaultNetwork(fakeGCE)
+	return hcs.EnsureHealthCheckWithDualStackFirewalls(svc, l4Namer, false, meta.Global, utils.ILB, []string{"k8s-test-node"}, false, true, *svcNetwork, klog.TODO())
+}
+
+// firewallRulePorts returns the allowed ports of every firewall rule in the fake cloud,
+// by rule name.
+func firewallRulePorts(t *testing.T, fakeGCE *gce.Cloud) map[string][]string {
+	t.Helper()
+	fws, err := fakeGCE.Compute().Firewalls().List(context.Background(), filter.None)
+	if err != nil {
+		t.Fatalf("Firewalls().List() err=%v", err)
+	}
+	ports := map[string][]string{}
+	for _, fw := range fws {
+		ports[fw.Name] = nil
+		for _, allowed := range fw.Allowed {
+			ports[fw.Name] = append(ports[fw.Name], allowed.Ports...)
+		}
+	}
+	return ports
+}
+
+// TestIPv6HealthCheckFirewallName verifies which IPv6 health check firewall name is in
+// use: the long name only for a non-shared health check with long names enabled. A shared
+// health check has a single name.
+func TestIPv6HealthCheckFirewallName(t *testing.T) {
+	t.Parallel()
+	l4Namer := namer.NewL4Namer("test", namer.NewNamer("testCluster", "testFirewall", klog.TODO()))
+	svc := newLongNamedIPv6HCService()
+	truncatedFwName, longFwName := ipv6HCFirewallNames(t, l4Namer, svc)
+	sharedFwName := l4Namer.L4IPv6HealthCheckFirewall(svc.Namespace, svc.Name, true)
+
+	for _, tc := range []struct {
+		desc         string
+		useLongNames bool
+		isSharedHC   bool
+		want         string
+	}{
+		{desc: "truncated name by default", useLongNames: false, isSharedHC: false, want: truncatedFwName},
+		{desc: "long name when enabled", useLongNames: true, isSharedHC: false, want: longFwName},
+		{desc: "shared health check by default", useLongNames: false, isSharedHC: true, want: sharedFwName},
+		{desc: "shared health check with long names enabled", useLongNames: true, isSharedHC: true, want: sharedFwName},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			t.Parallel()
+			hcs := &l4HealthChecks{useLongIPv6HCFirewallNames: tc.useLongNames}
+
+			if got := hcs.ipv6HealthCheckFirewallName(svc, l4Namer, tc.isSharedHC); got != tc.want {
+				t.Errorf("ipv6HealthCheckFirewallName(_, _, %t) = %q, want %q", tc.isSharedHC, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestEnsureHealthCheckIPv6FirewallCollidingServices reproduces the collision of the
+// truncated IPv6 health check firewall names: two Services with the same name prefix share
+// one rule, which allows only the health check port of the Service synced last. With long
+// names each Service gets its own rule.
+func TestEnsureHealthCheckIPv6FirewallCollidingServices(t *testing.T) {
+	t.Parallel()
+	l4Namer := namer.NewL4Namer("test", namer.NewNamer("testCluster", "testFirewall", klog.TODO()))
+	svcA := newLongNamedIPv6HCService()
+	svcB := newLongNamedIPv6HCService()
+	svcB.Name = "service-with-a-long-name-that-ends-differently-b"
+	svcB.Spec.HealthCheckNodePort = 5678
+
+	truncatedFwName, longFwNameA := ipv6HCFirewallNames(t, l4Namer, svcA)
+	truncatedFwNameB, longFwNameB := ipv6HCFirewallNames(t, l4Namer, svcB)
+	if truncatedFwNameB != truncatedFwName {
+		t.Fatalf("test requires colliding truncated names, got %q and %q", truncatedFwName, truncatedFwNameB)
+	}
+	if longFwNameA == longFwNameB {
+		t.Fatalf("test requires distinct long names, got %q for both", longFwNameA)
+	}
+
+	for _, tc := range []struct {
+		desc         string
+		useLongNames bool
+		wantPorts    map[string][]string
+	}{
+		{
+			desc:         "truncated names collide: one shared rule",
+			useLongNames: false,
+			wantPorts:    map[string][]string{truncatedFwName: {"5678"}},
+		},
+		{
+			desc:         "long names: one rule per Service",
+			useLongNames: true,
+			wantPorts:    map[string][]string{longFwNameA: {"1234"}, longFwNameB: {"5678"}},
+		},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			t.Parallel()
+			fakeGCE := newIPv6HCFirewallTestCloud(t)
+			hcs := NewL4HealthChecks(fakeGCE, &record.FakeRecorder{}, klog.TODO(), true, tc.useLongNames)
+
+			for _, svc := range []*corev1.Service{svcA, svcB} {
+				if result := ensureIPv6OnlyHC(hcs, l4Namer, svc, fakeGCE); result.Err != nil {
+					t.Fatalf("sync of %s err=%v", svc.Name, result.Err)
+				}
+			}
+
+			if diff := cmp.Diff(tc.wantPorts, firewallRulePorts(t, fakeGCE)); diff != "" {
+				t.Errorf("firewall rules diff (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestDeleteHealthCheckIPv6FirewallDeletesRuleInUse verifies that deleting a Service
+// deletes its IPv6 health check firewall rule under the name in use.
+func TestDeleteHealthCheckIPv6FirewallDeletesRuleInUse(t *testing.T) {
+	t.Parallel()
+	l4Namer := namer.NewL4Namer("test", namer.NewNamer("testCluster", "testFirewall", klog.TODO()))
+	truncatedFwName, longFwName := ipv6HCFirewallNames(t, l4Namer, newLongNamedIPv6HCService())
+
+	for _, tc := range []struct {
+		desc         string
+		useLongNames bool
+		wantFwName   string
+	}{
+		{desc: "truncated name by default", useLongNames: false, wantFwName: truncatedFwName},
+		{desc: "long name when enabled", useLongNames: true, wantFwName: longFwName},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			t.Parallel()
+			fakeGCE := newIPv6HCFirewallTestCloud(t)
+			svc := newLongNamedIPv6HCService()
+			hcs := NewL4HealthChecks(fakeGCE, &record.FakeRecorder{}, klog.TODO(), true, tc.useLongNames)
+			if result := ensureIPv6OnlyHC(hcs, l4Namer, svc, fakeGCE); result.Err != nil {
+				t.Fatalf("EnsureHealthCheckWithDualStackFirewalls() err=%v", result.Err)
+			}
+			wantPorts := map[string][]string{tc.wantFwName: {"1234"}}
+			if diff := cmp.Diff(wantPorts, firewallRulePorts(t, fakeGCE)); diff != "" {
+				t.Fatalf("firewall rules before deletion diff (-want +got):\n%s", diff)
+			}
+
+			resourceInError, err := hcs.DeleteHealthCheckWithDualStackFirewalls(svc, l4Namer, false, meta.Global, utils.ILB, klog.TODO())
+			if err != nil {
+				t.Fatalf("DeleteHealthCheckWithDualStackFirewalls() err=%v", err)
+			}
+			if resourceInError != "" {
+				t.Errorf("DeleteHealthCheckWithDualStackFirewalls() resource in error = %q, want none", resourceInError)
+			}
+			if diff := cmp.Diff(map[string][]string{}, firewallRulePorts(t, fakeGCE)); diff != "" {
+				t.Errorf("firewall rules after deletion diff (-want +got):\n%s", diff)
+			}
+		})
+	}
 }

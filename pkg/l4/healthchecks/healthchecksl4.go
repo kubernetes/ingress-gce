@@ -67,27 +67,33 @@ type l4HealthChecks struct {
 	cloud               *gce.Cloud
 	recorder            record.EventRecorder
 	useDenyFirewalls    bool
+	// useLongIPv6HCFirewallNames names non-shared IPv6 health check firewall rules so
+	// that they stay unique for long namespace/name combinations (see
+	// namer.L4IPv6HealthCheckFirewallLong).
+	useLongIPv6HCFirewallNames bool
 }
 
-func NewL4HealthChecks(cloud *gce.Cloud, recorder record.EventRecorder, logger klog.Logger, useDenyFirewalls bool) *l4HealthChecks {
+func NewL4HealthChecks(cloud *gce.Cloud, recorder record.EventRecorder, logger klog.Logger, useDenyFirewalls, useLongIPv6HCFirewallNames bool) *l4HealthChecks {
 	logger = logger.WithName("L4HealthChecks")
 	return &l4HealthChecks{
-		sharedResourcesLock: sharedLock,
-		cloud:               cloud,
-		recorder:            recorder,
-		hcProvider:          NewHealthChecks(cloud, meta.VersionGA, logger),
-		useDenyFirewalls:    useDenyFirewalls,
+		sharedResourcesLock:        sharedLock,
+		cloud:                      cloud,
+		recorder:                   recorder,
+		hcProvider:                 NewHealthChecks(cloud, meta.VersionGA, logger),
+		useDenyFirewalls:           useDenyFirewalls,
+		useLongIPv6HCFirewallNames: useLongIPv6HCFirewallNames,
 	}
 }
 
 // Fake creates instance of l4HealthChecks with independent lock. Use for test only.
 func Fake(cloud *gce.Cloud, recorder record.EventRecorder) *l4HealthChecks {
 	return &l4HealthChecks{
-		sharedResourcesLock: &sync.Mutex{},
-		cloud:               cloud,
-		recorder:            recorder,
-		hcProvider:          NewHealthChecks(cloud, meta.VersionGA, klog.TODO()),
-		useDenyFirewalls:    true,
+		sharedResourcesLock:        &sync.Mutex{},
+		cloud:                      cloud,
+		recorder:                   recorder,
+		hcProvider:                 NewHealthChecks(cloud, meta.VersionGA, klog.TODO()),
+		useDenyFirewalls:           true,
+		useLongIPv6HCFirewallNames: true,
 	}
 }
 
@@ -230,7 +236,7 @@ func (l4hc *l4HealthChecks) ensureFirewall(l4Type utils.L4LBType, ipVersion addr
 
 	if ipVersion == address.IPv6Version {
 		ipFamily = "IPv6"
-		hcFwName = namer.L4IPv6HealthCheckFirewall(svc.Namespace, svc.Name, isSharedHC)
+		hcFwName = l4hc.ipv6HealthCheckFirewallName(svc, namer, isSharedHC)
 		gceResourceInError = annotations.FirewallForHealthcheckIPv6Resource
 	} else {
 		hcFwName = namer.L4HealthCheckFirewall(svc.Namespace, svc.Name, isSharedHC)
@@ -276,6 +282,16 @@ func (l4hc *l4HealthChecks) ensureFirewall(l4Type utils.L4LBType, ipVersion addr
 	} else {
 		hcResult.HCFirewallRuleName = hcFwName
 	}
+}
+
+// ipv6HealthCheckFirewallName returns the name of the IPv6 health check firewall rule of
+// the Service: the long name if long names are in use, the truncated name otherwise. The
+// two are equal for shared health checks and for len(namespace)+len(name) < 32.
+func (l4hc *l4HealthChecks) ipv6HealthCheckFirewallName(svc *corev1.Service, namer namer.L4ResourcesNamer, isSharedHC bool) string {
+	if l4hc.useLongIPv6HCFirewallNames {
+		return namer.L4IPv6HealthCheckFirewallLong(svc.Namespace, svc.Name, isSharedHC)
+	}
+	return namer.L4IPv6HealthCheckFirewall(svc.Namespace, svc.Name, isSharedHC)
 }
 
 func (l4hc *l4HealthChecks) firewallPriority() *int {
@@ -368,7 +384,7 @@ func (l4hc *l4HealthChecks) deleteIPv6HealthCheckFirewall(svc *corev1.Service, n
 	start := time.Now()
 
 	hcName := namer.L4HealthCheck(svc.Namespace, svc.Name, isSharedHC)
-	ipv6hcFwName := namer.L4IPv6HealthCheckFirewall(svc.Namespace, svc.Name, isSharedHC)
+	ipv6hcFwName := l4hc.ipv6HealthCheckFirewallName(svc, namer, isSharedHC)
 
 	fwLogger := svcLogger.WithValues("healthcheckFirewallName", ipv6hcFwName)
 	fwLogger.V(3).Info("Deleting IPv6 Firewall for a healthcheck")
