@@ -140,7 +140,11 @@ func NewFirewallController(
 			fwc.queue.Enqueue(queueKey)
 		},
 		DeleteFunc: func(obj interface{}) {
-			delIng := obj.(*v1.Ingress)
+			delIng, ok := utils.ObjectFromDeleteEvent[*v1.Ingress](obj)
+			if !ok {
+				fwc.logger.Error(nil, "Invalid object type", "type", fmt.Sprintf("%T", obj))
+				return
+			}
 			if !utils.IsGCEIngress(delIng) && !utils.IsGCEMultiClusterIngress(delIng) {
 				return
 			}

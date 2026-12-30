@@ -170,8 +170,8 @@ func NewLoadBalancerController(
 			lbc.ingQueue.Enqueue(obj)
 		},
 		DeleteFunc: func(obj interface{}) {
-			delIng := obj.(*v1.Ingress)
-			if delIng == nil {
+			delIng, ok := utils.ObjectFromDeleteEvent[*v1.Ingress](obj)
+			if !ok {
 				logger.Error(nil, "Invalid object type", "type", fmt.Sprintf("%T", obj))
 				return
 			}
